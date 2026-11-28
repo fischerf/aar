@@ -885,6 +885,47 @@ class TestAarAcpAgentCwd:
         assert agent._sessions[s.session_id].metadata.get("cwd") == "/updated/cwd"
 
     @pytest.mark.asyncio
+    async def test_load_session_twice_replaces_mcp_bridge(self, tmp_path, monkeypatch):
+        """A -> B -> A: the second load closes the first bridge, fresh registry."""
+        import agent.extensions.mcp as mcp_mod
+        from agent.core.session import Session
+        from agent.memory.session_store import SessionStore
+
+        bridges: list = []
+
+        class FakeBridge:
+            def __init__(self, configs, skip_failed=False):
+                self.failures: list = []
+                self.closed = False
+                bridges.append(self)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                self.closed = True
+
+            async def register_all(self, registry):
+                return 0
+
+        monkeypatch.setattr(mcp_mod, "MCPBridge", FakeBridge)
+        store = SessionStore(tmp_path)
+        s = Session()
+        store.save(s)
+        config = _make_config().model_copy(update={"session_dir": tmp_path})
+        agent = AarAcpAgent(config=config)
+        servers = [{"command": "python", "args": ["-m", "x"], "name": "windows"}]
+
+        await agent.load_session(session_id=s.session_id, cwd="/c", mcp_servers=servers)
+        first_registry = agent._session_registries[s.session_id]
+        await agent.load_session(session_id=s.session_id, cwd="/c", mcp_servers=servers)
+
+        assert len(bridges) == 2
+        assert bridges[0].closed and not bridges[1].closed
+        assert agent._mcp_bridges[s.session_id] is bridges[1]
+        assert agent._session_registries[s.session_id] is not first_registry
+
+    @pytest.mark.asyncio
     async def test_list_sessions_includes_cwd(self, tmp_path):
         config = _make_config()
         config = config.model_copy(update={"session_dir": tmp_path})

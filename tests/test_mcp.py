@@ -233,6 +233,19 @@ class TestMCPServerConfig:
         cfg = MCPServerConfig(name="srv", transport="stdio", command="x", prefix_tools=True)
         assert cfg.prefix_tools is True
 
+    def test_server_env_drops_provider_secrets(self, monkeypatch):
+        from agent.extensions.mcp import server_env
+
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret")
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-other")
+        monkeypatch.setenv("BRAVE_API_KEY", "kept")
+        env = server_env({"GENERIC_API_KEY": "explicit"})
+        assert "ANTHROPIC_API_KEY" not in env
+        assert "OPENAI_API_KEY" not in env
+        assert env["BRAVE_API_KEY"] == "kept"
+        # A server's own env still wins.
+        assert env["GENERIC_API_KEY"] == "explicit"
+
 
 # ---------------------------------------------------------------------------
 # MCPClient
