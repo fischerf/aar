@@ -1479,9 +1479,12 @@ class AarAcpAgent:
         """
         from agent.tools.registry import ToolRegistry as TR
 
-        registry = self._session_registries.get(session_id)
-        if registry is None:
-            registry = TR()
+        # Loading or resuming a session again (A -> B -> A) must not stack a
+        # second bridge on the old registry: the tools would register twice
+        # (``windows__click`` next to ``click``) and the third time fail, while
+        # the old bridge's server processes keep running.
+        await self._teardown_mcp(session_id)
+        registry = TR()
 
         if self._conn is not None and self._client_supports_terminal():
             from agent.tools.builtin.acp_terminal import register_acp_terminal_tool

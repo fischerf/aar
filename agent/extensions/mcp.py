@@ -67,6 +67,28 @@ logger = logging.getLogger(__name__)
 # from flooding the context.
 _MAX_INSTRUCTIONS = 2000
 
+# Language-model credentials in aar's own environment (read by the providers or
+# their SDKs). Stdio servers inherit the environment, so a third-party server
+# (npm @latest, a user's program) would receive them; a server that really needs
+# one gets it through its own ``env``.
+_PROVIDER_SECRET_ENV = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GENERIC_API_KEY",
+    }
+)
+
+
+def server_env(extra: dict[str, str]) -> dict[str, str]:
+    """Environment of a stdio MCP server: aar's own without provider secrets, plus *extra*."""
+    import os
+
+    base = {k: v for k, v in os.environ.items() if k.upper() not in _PROVIDER_SECRET_ENV}
+    return {**base, **extra}
+
 
 class MCPToolError(RuntimeError):
     """An MCP server reported that a tool call failed (``isError`` result)."""
@@ -260,13 +282,10 @@ class MCPClient:
             raise ValueError(
                 f"MCP server {self.config.name!r}: 'command' is required for stdio transport"
             )
-        import os
-
-        merged_env = {**os.environ, **self.config.env}
         params = StdioServerParameters(
             command=self.config.command,
             args=self.config.args,
-            env=merged_env,
+            env=server_env(self.config.env),
         )
         read, write = await stack.enter_async_context(stdio_client(params))
         return read, write
