@@ -426,6 +426,38 @@ an exe name (`"notepad"`, `"winword"`), a full path or a document; it searches
   to read a window. A screenshot shows everything on the screen, and it is sent
   to the model provider.
 
+### Letting the host switch it off (gate)
+
+A host that starts the server can keep control of it while it runs: set
+`WINDOWS_MCP_GATE` to the path of a JSON file and rewrite the file when the user
+changes their mind. The server reads it before **every** tool call, so a switch
+takes effect at once, also in the middle of a turn and with clients that cannot
+restart a session's servers.
+
+```json
+{
+  "enabled": true,
+  "blocked": {"msedge": "browser", "chrome": "browser"},
+  "blockUrls": true,
+  "messages": {"off": "…", "browser": "…", "urls": "…"}
+}
+```
+
+- `enabled: false` — every tool (also the read-only ones) answers with
+  `messages.off`.
+- `blocked` — process names (without `.exe`) the tools must not touch, each with
+  a reason. Their windows are not listed (a browser title names the open page),
+  every tool refuses them with `messages[<reason>]`, `launch_app` does not start
+  them, and a screenshot of the whole screen is refused while one is visible.
+- `blockUrls` — `launch_app` does not open web addresses (they would open in the
+  user's browser).
+- `messages` — what the model reads; write them for the model ("tell the user to
+  …").
+
+A file that is missing, unreadable or malformed means "off". Without the variable
+there is no gate. Aar Desktop uses this for its per-conversation "operate
+programs" switch and to keep the agent out of the user's own browser.
+
 ### Tests
 
 ```bash

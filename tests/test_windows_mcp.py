@@ -13,6 +13,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from windows_mcp.core import (
+    GATE_ENV,
+    Gate,
     NodeInfo,
     Snapshot,
     WindowInfo,
@@ -24,6 +26,7 @@ from windows_mcp.core import (
     escape_for_typing,
     find_window,
     interpolate,
+    load_gate,
     looks_like_path,
     lookup_id,
     match_selector,
@@ -75,12 +78,12 @@ def test_find_window_ambiguous_lists_candidates():
 
 def test_find_window_ignores_invisible_characters_and_dash_kinds():
     # Edge puts a zero-width space into its title; models type it without.
-    edge = WindowInfo(500, "Neuer Tab - Profil 1 – Microsoft​ Edge", "msedge.exe", 5)
+    edge = WindowInfo(500, "Neuer Tab - Profil 1 – Microsoft\u200b Edge", "msedge.exe", 5)
     windows = [*WINDOWS, edge]
     assert find_window(windows, "Neuer Tab - Profil 1 – Microsoft Edge").handle == 500
     assert find_window(windows, "Neuer Tab - Profil 1 - Microsoft Edge").handle == 500
     assert find_window(windows, "microsoft  edge").handle == 500
-    assert "​" not in edge.line() and "Microsoft Edge" in edge.line()
+    assert "\u200b" not in edge.line() and "Microsoft Edge" in edge.line()
 
 
 def test_find_window_missing():
@@ -88,6 +91,81 @@ def test_find_window_missing():
         find_window(WINDOWS, "Paint")
     with pytest.raises(WinMcpError, match="handle 999"):
         find_window(WINDOWS, "999")
+
+
+# ---------------------------------------------------------------------------
+# Gate (what the host allows right now)
+# ---------------------------------------------------------------------------
+
+GATE_FILE = {
+    "enabled": True,
+    "blocked": {"msedge": "browser", "Chrome.EXE": "browser", "aar-desktop": "own"},
+    "blockUrls": True,
+    "messages": {"off": "Switched off [off]", "browser": "No browser [browser]", "urls": "No web"},
+}
+EDGE = WindowInfo(500, "Inbox (3) - Mail - Microsoft Edge", "msedge.exe", 5)
+
+
+def _gate_file(tmp_path, data) -> str:
+    import json
+
+    path = tmp_path / "gate.json"
+    path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+    return str(path)
+
+
+def test_no_gate_file_means_no_limits():
+    gate = load_gate(None)
+    gate.check()
+    gate.program("https://example.org")
+    assert gate.window(EDGE) is EDGE
+    assert gate.split([EDGE]) == ([EDGE], [])
+
+
+def test_gate_fails_closed(tmp_path):
+    for broken in ("", "{", "[]", '{"enabled": true, "blocked": ["msedge"]}', '{"enabled": "yes"}'):
+        gate = load_gate(_gate_file(tmp_path, broken))
+        with pytest.raises(WinMcpError, match="switched off"):
+            gate.check()
+    with pytest.raises(WinMcpError, match="switched off"):
+        load_gate(str(tmp_path / "gone.json")).check()
+    # The host's own wording reaches the model.
+    off = load_gate(_gate_file(tmp_path, {**GATE_FILE, "enabled": False}))
+    with pytest.raises(WinMcpError, match=r"Switched off \[off\]"):
+        off.check()
+
+
+def test_gate_keeps_tools_away_from_blocked_programs(tmp_path):
+    gate = load_gate(_gate_file(tmp_path, GATE_FILE))
+    gate.check()
+    assert gate.window(WINDOWS[0]) is WINDOWS[0]
+    with pytest.raises(WinMcpError, match=r"No browser \[browser\]"):
+        gate.window(EDGE)
+    # Process names in any spelling, with or without path and .exe.
+    for name in (
+        "msedge",
+        "MSEdge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        '"chrome"',
+    ):
+        with pytest.raises(WinMcpError, match="No browser"):
+            gate.program(name)
+    # A reason without its own message gets the general one.
+    with pytest.raises(WinMcpError, match="must not touch this program"):
+        gate.program("aar-desktop.exe")
+    for url in ("https://example.org", "HTTP://x", "www.example.org", "microsoft-edge:https://x"):
+        with pytest.raises(WinMcpError, match="No web"):
+            gate.program(url)
+    for fine in ("notepad", "Excel", r"C:\Users\x\Documents\httpd notes.txt", "mspaint.exe"):
+        gate.program(fine)
+    # Titles of blocked windows stay private; the model learns why they are missing.
+    shown, notes = gate.split([WINDOWS[0], EDGE, EDGE])
+    assert shown == [WINDOWS[0]]
+    assert notes == ["(2 window(s) not listed: No browser [browser])"]
+
+
+def test_gate_without_url_block_allows_addresses():
+    Gate(blocked={"msedge": "browser"}).program("https://example.org")
 
 
 # ---------------------------------------------------------------------------
@@ -462,6 +540,108 @@ async def test_server_pointer_tools(fake_server):
     assert state["calls"][-1] == ("drag", [[0, 0.5], [1, 0.5]], "e1", "left")
     await server.mcp.call_tool("click_at", {"window": "Notepad", "x": 0.25, "y": 0.75})
     assert state["calls"][-1] == ("click_at", 0.25, 0.75, None, "click")
+
+
+def _text(result) -> str:
+    """Text of a tool result (newer MCP SDKs return ``(content, structured)``)."""
+    content = result[0] if isinstance(result, tuple) else result
+    return "\n".join(c.text for c in content if getattr(c, "text", None))
+
+
+@pytest.fixture()
+def gated(fake_server, tmp_path, monkeypatch):
+    """The server with a gate file; ``write(...)`` changes what the host allows."""
+    import json
+
+    from tests import windows_mcp_fake
+
+    path = tmp_path / "gate.json"
+    monkeypatch.setenv(GATE_ENV, str(path))
+    monkeypatch.setattr(windows_mcp_fake, "WINDOWS", [*windows_mcp_fake.WINDOWS, EDGE])
+
+    def write(**changes):
+        path.write_text(json.dumps({**GATE_FILE, **changes}), encoding="utf-8")
+
+    server, state = fake_server
+    return server, state, write
+
+
+async def test_server_switched_off_refuses_every_tool(gated):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server, state, write = gated
+    calls = {
+        "list_windows": {},
+        "focus_window": {"window": "Notepad"},
+        "launch_app": {"name_or_path": "notepad"},
+        "close_window": {"window": "Notepad"},
+        "get_ui_tree": {"window": "Notepad"},
+        "click_element": {"window": "Notepad", "element": "e2"},
+        "set_text": {"window": "Notepad", "element": "e1", "text": "x"},
+        "send_keys": {"window": "Notepad", "keys": "a"},
+        "click_at": {"window": "Notepad", "x": 0.5, "y": 0.5},
+        "drag": {"window": "Notepad", "points": [[0, 0], [1, 1]]},
+        "read_text": {"window": "Notepad"},
+        "screenshot": {"window": "Notepad"},
+    }
+    assert set(calls) == READ_ONLY | CHANGING  # a new tool must be gated too
+    # No gate file yet (the host is gone or has not written it): off.
+    for write_first in (False, True):
+        if write_first:
+            write(enabled=False)
+        for name, args in calls.items():
+            with pytest.raises(ToolError, match="[Ss]witched off"):
+                await server.mcp.call_tool(name, args)
+    assert state["calls"] == []
+    # Switched on while the server runs: the next call works.
+    write()
+    await server.mcp.call_tool("click_element", {"window": "Notepad", "element": "e2"})
+    assert state["calls"] == [("click", "e2", "auto")]
+    write(enabled=False)
+    with pytest.raises(ToolError, match=r"Switched off \[off\]"):
+        await server.mcp.call_tool("click_element", {"window": "Notepad", "element": "e2"})
+
+
+async def test_server_keeps_away_from_the_browser(gated):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server, state, write = gated
+    write()
+    listing = _text(await server.mcp.call_tool("list_windows", {}))
+    assert "Notepad" in listing and "Inbox" not in listing and "msedge" not in listing
+    assert "(1 window(s) not listed: No browser [browser])" in listing
+    for name, args in {
+        "focus_window": {},
+        "close_window": {},
+        "get_ui_tree": {},
+        "read_text": {},
+        "screenshot": {},
+        "click_element": {"element": "e2"},
+        "set_text": {"element": "e1", "text": "x"},
+        "send_keys": {"keys": "a"},
+        "click_at": {"x": 0.5, "y": 0.5},
+        "drag": {"points": [[0, 0], [1, 1]]},
+    }.items():
+        for window in ("500", "Edge", "msedge"):
+            with pytest.raises(ToolError, match=r"No browser \[browser\]"):
+                await server.mcp.call_tool(name, {"window": window, **args})
+    for target, message in (("msedge", "No browser"), ("https://example.org", "No web")):
+        with pytest.raises(ToolError, match=message):
+            await server.mcp.call_tool("launch_app", {"name_or_path": target})
+    # The whole screen would show the browser window.
+    with pytest.raises(ToolError, match="whole screen would show"):
+        await server.mcp.call_tool("screenshot", {})
+    assert state["calls"] == []
+    # Other programs work as before, and the launch gets the gate for what it resolves.
+    await server.mcp.call_tool("launch_app", {"name_or_path": "notepad"})
+    await server.mcp.call_tool("screenshot", {"window": "Notepad"})
+    assert state["calls"] == [("launch", "notepad")]
+    # The user allows the browser: its windows are back.
+    write(blocked={}, blockUrls=False)
+    assert "Inbox" in _text(await server.mcp.call_tool("list_windows", {}))
+    await server.mcp.call_tool("focus_window", {"window": "Edge"})
+    await server.mcp.call_tool("screenshot", {})
+    assert state["calls"][-1] == ("focus", 500)
 
 
 async def test_aar_asks_before_desktop_changes_over_stdio():

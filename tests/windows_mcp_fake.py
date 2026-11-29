@@ -28,7 +28,7 @@ def focus(handle):
     return True
 
 
-def launch(name_or_path, args, wait_seconds):
+def launch(name_or_path, args, wait_seconds, guard=None):
     state["calls"].append(("launch", name_or_path))
     if name_or_path.lower() not in ("notepad", "notepad.exe"):
         raise WinMcpError(f"Could not find a program called {name_or_path!r}.")

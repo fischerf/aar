@@ -8,6 +8,7 @@ UI-tree renderer, typing escapes and a tiny PNG encoder.
 from __future__ import annotations
 
 import itertools
+import json
 import re
 import struct
 import unicodedata
@@ -101,6 +102,111 @@ def find_window(windows: list[WindowInfo], query: str) -> WindowInfo:
                 f"{len(matches)} windows match {query!r}; pass the handle instead:\n{listing}"
             )
     raise WinMcpError(f"No visible window matches {query!r}. Call list_windows.")
+
+
+# ---------------------------------------------------------------------------
+# Gate: what the host allows right now
+# ---------------------------------------------------------------------------
+
+GATE_ENV = "WINDOWS_MCP_GATE"
+
+_GATE_DEFAULTS = {
+    "off": (
+        "Desktop control is switched off. Do not look for another way to operate "
+        "programs; tell the user that it has to be switched on first."
+    ),
+    "blocked": "The desktop tools must not touch this program.",
+    "urls": "The desktop tools must not open web addresses.",
+}
+_URL = re.compile(r"^(https?:|www\.|microsoft-edge:)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Gate:
+    """What the host (e.g. Aar Desktop) lets the desktop tools do right now.
+
+    The host names a JSON file in ``WINDOWS_MCP_GATE`` and rewrites it when the
+    user changes their mind. The server reads it before every tool call, so a
+    switch takes effect at once, also in the middle of a turn::
+
+        {"enabled": true,
+         "blocked": {"msedge": "browser", "chrome": "browser"},
+         "blockUrls": true,
+         "messages": {"off": "...", "browser": "...", "urls": "..."}}
+
+    ``blocked`` maps process names (without ``.exe``) to a reason; ``messages``
+    holds what the model reads for ``off``, ``urls`` and each reason. Without
+    the variable there is no gate (the server used on its own).
+    """
+
+    enabled: bool = True
+    blocked: dict[str, str] = field(default_factory=dict)
+    block_urls: bool = False
+    messages: dict[str, str] = field(default_factory=dict)
+
+    def message(self, key: str) -> str:
+        return self.messages.get(key) or _GATE_DEFAULTS.get(key) or _GATE_DEFAULTS["blocked"]
+
+    def check(self) -> None:
+        """Raise when desktop control as a whole is switched off."""
+        if not self.enabled:
+            raise WinMcpError(self.message("off"))
+
+    def reason(self, process: str) -> str | None:
+        """Why *process* (``msedge.exe``, a full path) is off limits, else ``None``."""
+        name = re.split(r"[\\/]", _strip_quotes(process))[-1]
+        return self.blocked.get(_process_stem(name))
+
+    def window(self, w: WindowInfo) -> WindowInfo:
+        """Return *w*, or raise when its program is off limits."""
+        reason = self.reason(w.process)
+        if reason is not None:
+            raise WinMcpError(self.message(reason))
+        return w
+
+    def program(self, name_or_path: str) -> None:
+        """Raise when starting *name_or_path* is not allowed (program or web address)."""
+        if self.block_urls and _URL.match(_strip_quotes(name_or_path)):
+            raise WinMcpError(self.message("urls"))
+        reason = self.reason(name_or_path)
+        if reason is not None:
+            raise WinMcpError(self.message(reason))
+
+    def split(self, windows: Iterable[WindowInfo]) -> tuple[list[WindowInfo], list[str]]:
+        """The windows the model may see, and one note per reason for the others
+        (their titles stay private: a browser title names the open page)."""
+        shown: list[WindowInfo] = []
+        hidden: dict[str, int] = {}
+        for w in windows:
+            reason = self.reason(w.process)
+            if reason is None:
+                shown.append(w)
+            else:
+                hidden[reason] = hidden.get(reason, 0) + 1
+        notes = [f"({n} window(s) not listed: {self.message(r)})" for r, n in hidden.items()]
+        return shown, notes
+
+
+def load_gate(path: str | None) -> Gate:
+    """Read the gate file. No path = no gate; a file that is missing, unreadable
+    or malformed means "off" (the host may be gone or just rewriting it)."""
+    if not path:
+        return Gate()
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+        blocked = data.get("blocked") or {}
+        messages = data.get("messages") or {}
+        if not isinstance(blocked, dict) or not isinstance(messages, dict):
+            raise TypeError("blocked and messages must be objects")
+        return Gate(
+            enabled=data.get("enabled") is True,
+            blocked={_process_stem(str(k)): str(v) for k, v in blocked.items()},
+            block_urls=bool(data.get("blockUrls")),
+            messages={str(k): str(v) for k, v in messages.items() if v},
+        )
+    except (OSError, ValueError, TypeError, AttributeError):
+        return Gate(enabled=False)
 
 
 # ---------------------------------------------------------------------------
