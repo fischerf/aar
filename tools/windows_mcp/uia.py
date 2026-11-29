@@ -447,7 +447,7 @@ def _not_found(name: str) -> WinMcpError:
     )
 
 
-def _start(name_or_path: str, args: str) -> tuple[str, int]:
+def _start(name_or_path: str, args: str, guard=None) -> tuple[str, int]:
     """Start *name_or_path*; return ``(label, pid)`` or raise a readable error.
 
     Tries, in order: the executable found on PATH / App Paths, the text as
@@ -459,6 +459,8 @@ def _start(name_or_path: str, args: str) -> tuple[str, int]:
         name_or_path, which=shutil.which, app_path=_app_path, isfile=os.path.isfile
     )
     if target:
+        if guard is not None:
+            guard.program(target)  # a name like "edge" resolved to msedge.exe
         pid, err = _shell_execute(target, args)
         if pid is not None:
             return os.path.basename(target), pid
@@ -483,11 +485,14 @@ def _start(name_or_path: str, args: str) -> tuple[str, int]:
     raise _not_found(name_or_path)
 
 
-def launch(name_or_path: str, args: str = "", wait_seconds: float = 10.0) -> str:
+def launch(name_or_path: str, args: str = "", wait_seconds: float = 10.0, guard=None) -> str:
+    """Start a program and report its new windows. *guard* (a ``core.Gate``) may
+    refuse the resolved program, and windows of an off-limits program are not
+    handed out (a Start menu name or a document can open one after all)."""
     if not name_or_path.strip():
         raise WinMcpError("Say which program to start, e.g. 'notepad' or 'Excel'.")
     before = {w.handle for w in list_windows()}
-    label, pid = _start(name_or_path, args)
+    label, pid = _start(name_or_path, args, guard)
 
     wait_seconds = min(max(0.0, wait_seconds), 60.0)
     deadline = time.monotonic() + wait_seconds
@@ -505,6 +510,9 @@ def launch(name_or_path: str, args: str = "", wait_seconds: float = 10.0) -> str
             f"Started {label!r} but no new window appeared within {wait_seconds:g}s. "
             "It may have reused an existing window; call list_windows."
         )
+    if guard is not None:
+        for w in new:
+            guard.window(w)
     new.sort(key=lambda w: w.pid != pid)  # the launched process first
     lines = "\n".join(w.line() for w in new)
     return f"Started {label!r}. New window(s):\n{lines}"

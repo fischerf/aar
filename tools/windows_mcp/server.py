@@ -9,12 +9,16 @@ Run (Windows only):
 Tools that only look at the desktop are annotated ``readOnlyHint=True``;
 everything that changes it is ``readOnlyHint=False`` so an MCP host (aar in
 ``review`` mode, Zed, Claude Desktop, ...) asks the user before running it.
+
+A host can also switch the whole server off or keep it away from some programs
+(e.g. the user's browser) while it runs: see ``Gate`` in ``core.py``.
 """
 
 from __future__ import annotations
 
 import contextlib
 import functools
+import os
 import sys
 from collections.abc import Callable
 from typing import Annotated, Any
@@ -25,10 +29,17 @@ from pydantic import Field
 
 try:
     from . import uia
-    from .core import POINT_HELP, WinMcpError
+    from .core import GATE_ENV, POINT_HELP, Gate, WindowInfo, WinMcpError, load_gate
 except ImportError:  # executed as a plain script
     import uia  # type: ignore[no-redef]
-    from core import POINT_HELP, WinMcpError  # type: ignore[no-redef]
+    from core import (  # type: ignore[no-redef]
+        GATE_ENV,
+        POINT_HELP,
+        Gate,
+        WindowInfo,
+        WinMcpError,
+        load_gate,
+    )
 
 mcp = FastMCP(
     name="windows-desktop",
@@ -49,7 +60,9 @@ mcp = FastMCP(
         "Paint big areas first (fill the sky, draw the horizon line and fill the ground or "
         "sea below it), then shapes (sun, house, tree: shape outline, then fill inside), "
         "then details; finally take a screenshot of the window and fix what is missing. "
-        "Web pages in Edge or Chrome: set_text on the address bar ('Adress- und Suchleiste' / "
+        "The user's own browser (Edge, Chrome with their logins) may be off limits: a tool "
+        "then says so - use your web tools instead and do not look for a way around it. "
+        "Where it is allowed: set_text on the address bar ('Adress- und Suchleiste' / "
         "'Address and search bar') with press_enter=true to open a page or search; then "
         "read_text(window) returns the page text; click links with click_element. "
         "Never type passwords or confirm payments, deletions or sending on the user's "
@@ -80,13 +93,27 @@ Element = Annotated[
 ]
 
 
+def _gate() -> Gate:
+    """What the host allows right now; raises when desktop control is switched off."""
+    gate = load_gate(os.environ.get(GATE_ENV))
+    gate.check()
+    return gate
+
+
+def _window(query: str) -> WindowInfo:
+    """The window for *query* - unless its program is off limits."""
+    return _gate().window(uia.window(query))
+
+
 def _quiet(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Keep stray prints off stdout (the MCP channel) and make errors readable."""
+    """Keep stray prints off stdout (the MCP channel) and make errors readable.
+    Every tool goes through here, so this is also where "switched off" is enforced."""
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         with contextlib.redirect_stdout(sys.stderr):
             try:
+                _gate()
                 return fn(*args, **kwargs)
             except WinMcpError:
                 raise
@@ -100,15 +127,15 @@ def _quiet(fn: Callable[..., Any]) -> Callable[..., Any]:
 @_quiet
 def list_windows() -> str:
     """List visible top-level windows: handle, process, pid and title."""
-    windows = uia.list_windows()
-    return "\n".join(w.line() for w in windows) or "No visible windows."
+    windows, notes = _gate().split(uia.list_windows())
+    return "\n".join([w.line() for w in windows] + notes) or "No visible windows."
 
 
 @mcp.tool(annotations=_read("Bring a window to the front"))
 @_quiet
 def focus_window(window: Window) -> str:
     """Bring a window to the front (restores it if minimized). Changes nothing inside it."""
-    w = uia.window(window)
+    w = _window(window)
     if uia.focus(w.handle):
         return f'"{w.title}" is now in the foreground.'
     return f'Could not bring "{w.title}" to the foreground (Windows refused).'
@@ -130,14 +157,16 @@ def launch_app(
     ] = 10,
 ) -> str:
     """Start a program (or open a document) and return its new window(s)."""
-    return uia.launch(name_or_path, args, wait_seconds)
+    gate = _gate()
+    gate.program(name_or_path)
+    return uia.launch(name_or_path, args, wait_seconds, gate)
 
 
 @mcp.tool(annotations=_change("Close a window"))
 @_quiet
 def close_window(window: Window) -> str:
     """Ask a window to close (like clicking X). Unsaved work may trigger a save prompt."""
-    return uia.close(uia.window(window).handle)
+    return uia.close(_window(window).handle)
 
 
 @mcp.tool(annotations=_read("Look at a window's controls"))
@@ -151,7 +180,7 @@ def get_ui_tree(
 
     Ids stay valid until the next get_ui_tree call for the same window.
     """
-    w = uia.window(window)
+    w = _window(window)
     return f"{w.line()}\n" + uia.ui_tree(w.handle, max(1, max_depth), max(1, max_nodes))
 
 
@@ -166,7 +195,7 @@ def click_element(
     ] = "auto",
 ) -> str:
     """Activate a control: press a button, toggle a checkbox, select an item, open a menu."""
-    return uia.click(uia.window(window).handle, element, action)
+    return uia.click(_window(window).handle, element, action)
 
 
 @mcp.tool(annotations=_change("Replace the text in a field"))
@@ -181,7 +210,7 @@ def set_text(
 ) -> str:
     """Replace the text of an edit field or document. For a browser's address bar or a
     search box set press_enter=true to go to the page or search."""
-    return uia.set_text(uia.window(window).handle, element, text, press_enter)
+    return uia.set_text(_window(window).handle, element, text, press_enter)
 
 
 @mcp.tool(annotations=_change("Press keys or shortcuts"))
@@ -201,7 +230,7 @@ def send_keys(
     ] = None,
 ) -> str:
     """Press keys or shortcuts in a window, for things click_element/set_text cannot do."""
-    return uia.send_keys(uia.window(window).handle, keys, element)
+    return uia.send_keys(_window(window).handle, keys, element)
 
 
 Area = Annotated[
@@ -237,7 +266,7 @@ def click_at(
 ) -> str:
     """Click at a position inside an element or the window, for places without their own
     control: a spot on a canvas (e.g. with a fill tool), a map, a slider track."""
-    return uia.click_at(uia.window(window).handle, x, y, element, action) + _whole_window(element)
+    return uia.click_at(_window(window).handle, x, y, element, action) + _whole_window(element)
 
 
 @mcp.tool(annotations=_change("Drag the mouse"))
@@ -258,7 +287,7 @@ def drag(
 ) -> str:
     """Press the mouse button, move through the points and release: draw on a canvas,
     move a slider, drag and drop."""
-    return uia.drag(uia.window(window).handle, points, element, button) + _whole_window(element)
+    return uia.drag(_window(window).handle, points, element, button) + _whole_window(element)
 
 
 @mcp.tool(annotations=_read("Read text from a window"))
@@ -275,7 +304,7 @@ def read_text(
 ) -> str:
     """Read the text or value of a control, or a window's text. For a browser or document
     window (no element) this is the page / document text in reading order."""
-    return uia.read_text(uia.window(window).handle, element, max(1, max_chars), max(0, offset))
+    return uia.read_text(_window(window).handle, element, max(1, max_chars), max(0, offset))
 
 
 @mcp.tool(annotations=_read("Take a screenshot"), structured_output=False)
@@ -289,7 +318,17 @@ def screenshot(
     ] = 1280,
 ) -> list:
     """Take a PNG screenshot of a window or the screen (for vision-capable hosts)."""
-    w = uia.window(window) if window else None
+    w = _window(window) if window else None
+    if w is None:
+        # The whole screen would show what a window of an off-limits program shows.
+        gate = _gate()
+        for other in uia.list_windows():
+            reason = None if other.minimized else gate.reason(other.process)
+            if reason is not None:
+                raise WinMcpError(
+                    f"{gate.message(reason)} A screenshot of the whole screen would show "
+                    "such a window: pass the window you need instead."
+                )
     png, width, height = uia.screenshot(w.handle if w else None, max_width)
     what = f'"{w.title}"' if w else "the screen"
     return [Image(data=png, format="png"), f"Screenshot of {what} ({width}x{height})."]

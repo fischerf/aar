@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window is really in the foreground. New optional extra
   `aar-agent[windows]` (`uiautomation`, Windows only; also part of `all`).
   See [docs/mcp.md](docs/mcp.md#bundled-server-windows-desktop-automation).
+- **Windows desktop MCP server: gate for the host** — with `WINDOWS_MCP_GATE`
+  pointing to a JSON file, the host can switch the server off and keep it away
+  from programs (e.g. the user's own browser) while it runs; the file is read
+  before every tool call and anything unreadable means "off". See
+  [docs/mcp.md](docs/mcp.md#letting-the-host-switch-it-off-gate).
 - **Images from MCP tools reach vision models** — `ImageContent` (and
   `image/*` blob resources) in an MCP result are passed on as images instead
   of only the `[image: image/png]` placeholder, e.g. the Windows
