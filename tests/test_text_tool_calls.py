@@ -13,7 +13,11 @@ from agent.providers.ollama import OllamaProvider
 
 TOOLS = {"list_directory", "read_file"}
 TOOL_SCHEMAS = [
-    {"name": "list_directory", "description": "", "input_schema": {"type": "object", "properties": {}}},
+    {
+        "name": "list_directory",
+        "description": "",
+        "input_schema": {"type": "object", "properties": {}},
+    },
     {"name": "read_file", "description": "", "input_schema": {"type": "object", "properties": {}}},
 ]
 
@@ -22,7 +26,12 @@ class TestParse:
     def test_single_call_without_marker(self):
         text = 'list_directory[ARGS]{"path": "C:\\\\Users\\\\x\\\\Downloads"}'
         assert parse_text_tool_calls(text, TOOLS) == [
-            {"function": {"name": "list_directory", "arguments": {"path": "C:\\Users\\x\\Downloads"}}}
+            {
+                "function": {
+                    "name": "list_directory",
+                    "arguments": {"path": "C:\\Users\\x\\Downloads"},
+                }
+            }
         ]
 
     def test_marker_whitespace_and_several_calls(self):
@@ -52,12 +61,23 @@ class TestParse:
 class TestMayBe:
     @pytest.mark.parametrize(
         "text",
-        ["", "  ", "[TOOL", "[TOOL_CALLS]", "list_dir", "list_directory", "list_directory[AR", 'read_file[ARGS]{"pa'],
+        [
+            "",
+            "  ",
+            "[TOOL",
+            "[TOOL_CALLS]",
+            "list_dir",
+            "list_directory",
+            "list_directory[AR",
+            'read_file[ARGS]{"pa',
+        ],
     )
     def test_held(self, text):
         assert may_be_text_tool_call(text, TOOLS)
 
-    @pytest.mark.parametrize("text", ["Hier", "Ich ", "list_directoryX[", "listen", "read_file sagt", "1."])
+    @pytest.mark.parametrize(
+        "text", ["Hier", "Ich ", "list_directoryX[", "listen", "read_file sagt", "1."]
+    )
     def test_released(self, text):
         assert not may_be_text_tool_call(text, TOOLS)
 
@@ -90,7 +110,9 @@ def _stream_provider(frames: list[dict]) -> OllamaProvider:
 
 def _chunks(*texts: str) -> list[dict]:
     frames = [{"model": "m", "message": {"content": t}} for t in texts]
-    return frames + [{"model": "m", "message": {"content": ""}, "done": True, "done_reason": "stop"}]
+    return frames + [
+        {"model": "m", "message": {"content": ""}, "done": True, "done_reason": "stop"}
+    ]
 
 
 async def _collect(provider, tools=TOOL_SCHEMAS):
@@ -100,10 +122,14 @@ async def _collect(provider, tools=TOOL_SCHEMAS):
 class TestOllamaStream:
     @pytest.mark.asyncio
     async def test_text_tool_call_becomes_a_tool_call(self):
-        deltas = await _collect(_stream_provider(_chunks("list_", "directory[ARGS]", '{"path": "C:/x"}')))
+        deltas = await _collect(
+            _stream_provider(_chunks("list_", "directory[ARGS]", '{"path": "C:/x"}'))
+        )
         assert "".join(d.text for d in deltas if d.text) == ""
         calls = [d.tool_call_delta for d in deltas if d.tool_call_delta]
-        assert [(c["tool_name"], c["arguments"]) for c in calls] == [("list_directory", {"path": "C:/x"})]
+        assert [(c["tool_name"], c["arguments"]) for c in calls] == [
+            ("list_directory", {"path": "C:/x"})
+        ]
         assert deltas[-1].stop_reason == "tool_use"
 
     @pytest.mark.asyncio
@@ -127,7 +153,9 @@ class TestOllamaStream:
 
     @pytest.mark.asyncio
     async def test_without_tools_nothing_is_held(self):
-        deltas = await _collect(_stream_provider(_chunks('list_directory[ARGS]{"path": "a"}')), tools=None)
+        deltas = await _collect(
+            _stream_provider(_chunks('list_directory[ARGS]{"path": "a"}')), tools=None
+        )
         assert "".join(d.text for d in deltas if d.text) == 'list_directory[ARGS]{"path": "a"}'
 
 
@@ -149,5 +177,7 @@ class TestOllamaComplete:
         result = await provider.complete([{"role": "user", "content": "hi"}], tools=TOOL_SCHEMAS)
 
         assert result.content == ""
-        assert [(c.tool_name, c.arguments) for c in result.tool_calls] == [("list_directory", {"path": "C:/x"})]
+        assert [(c.tool_name, c.arguments) for c in result.tool_calls] == [
+            ("list_directory", {"path": "C:/x"})
+        ]
         assert result.stop_reason == "tool_use"

@@ -158,7 +158,9 @@ def _collect_layers(
         # An app embedding aar (e.g. Aar Desktop) brings its own rules; the
         # user's CLI rules (~/.aar/rules.md, a coding-agent template) don't fit.
         layers.append(
-            PromptLayer("global", f"{global_rules} (off: {NO_GLOBAL_RULES_ENV})", global_rules, "", False)
+            PromptLayer(
+                "global", f"{global_rules} (off: {NO_GLOBAL_RULES_ENV})", global_rules, "", False
+            )
         )
     else:
         layers.append(

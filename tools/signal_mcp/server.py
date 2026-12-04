@@ -11,6 +11,7 @@ Tools are discovered automatically by any MCP client via tools/list.
 The SignalClient HTTP session is opened eagerly during server lifespan so the
 first tool call has no cold-start delay.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -31,6 +32,7 @@ log = get_logger("server")
 # ──────────────────────────────────────────────────────────────────────────────
 # Lifespan — eager connection: HTTP session opens before the first tool call
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 @asynccontextmanager
 async def _lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
@@ -86,6 +88,7 @@ mcp = FastMCP(
 # Helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
+
 def _client(ctx: Context) -> SignalClient:
     """Extract the shared SignalClient from the lifespan context."""
     return ctx.request_context.lifespan_context["client"]
@@ -99,20 +102,21 @@ def _cfg(ctx: Context) -> SignalConfig:
 def _fmt_message(m: SignalMessage) -> dict[str, Any]:
     """Serialise a SignalMessage to a plain dict for JSON output."""
     return {
-        "sender":      m.sender,
+        "sender": m.sender,
         "sender_name": m.sender_name,
-        "message":     m.message,
-        "timestamp":   m.timestamp.isoformat(),
-        "group_id":    m.group_id,
-        "is_group":    m.is_group,
+        "message": m.message,
+        "timestamp": m.timestamp.isoformat(),
+        "group_id": m.group_id,
+        "is_group": m.is_group,
         "attachments": m.attachments,
-        "has_quote":   m.quote is not None,
+        "has_quote": m.quote is not None,
     }
 
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Tools — Messaging
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 @mcp.tool()
 async def signal_send_message(
@@ -203,6 +207,7 @@ async def signal_receive_messages(
 # Tools — Groups
 # ──────────────────────────────────────────────────────────────────────────────
 
+
 @mcp.tool()
 async def signal_list_groups(ctx: Context) -> str:
     """List all Signal groups the configured account belongs to."""
@@ -242,6 +247,7 @@ async def signal_create_group(
 # ──────────────────────────────────────────────────────────────────────────────
 # Tools — Contacts
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 @mcp.tool()
 async def signal_list_contacts(ctx: Context) -> str:
@@ -284,6 +290,7 @@ async def signal_update_contact(
 # Tools — Profile
 # ──────────────────────────────────────────────────────────────────────────────
 
+
 @mcp.tool()
 async def signal_set_profile(
     ctx: Context,
@@ -303,6 +310,7 @@ async def signal_set_profile(
 # ──────────────────────────────────────────────────────────────────────────────
 # Tools — Account
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 @mcp.tool()
 async def signal_account_info(ctx: Context) -> str:
@@ -337,6 +345,7 @@ async def signal_list_accounts(ctx: Context) -> str:
 # ──────────────────────────────────────────────────────────────────────────────
 # Resources — raw JSON for programmatic / agentic consumers
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 @mcp.resource("signal://messages/inbox")
 async def resource_inbox() -> str:
@@ -381,6 +390,7 @@ async def resource_contacts() -> str:
 # ──────────────────────────────────────────────────────────────────────────────
 # Entry-point  (called by __main__.py's `serve` command)
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 async def serve(cfg: Optional[SignalConfig] = None) -> None:
     """

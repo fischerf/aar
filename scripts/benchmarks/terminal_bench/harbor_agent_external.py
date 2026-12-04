@@ -45,24 +45,29 @@ def _build_registry(environment: BaseEnvironment) -> ToolRegistry:
             parts.append(f"Exit code: {r.return_code}")
         return "\n".join(parts) or "(no output)"
 
-    registry.add(ToolSpec(
-        name="bash",
-        description=(
-            "Execute a shell command inside the task container. "
-            "Returns stdout, stderr, and exit code. "
-            "Pass a larger timeout for slow commands."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "command": {"type": "string", "description": "Shell command to run"},
-                "timeout": {"type": "integer", "description": "Timeout in seconds (default 120)"},
+    registry.add(
+        ToolSpec(
+            name="bash",
+            description=(
+                "Execute a shell command inside the task container. "
+                "Returns stdout, stderr, and exit code. "
+                "Pass a larger timeout for slow commands."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Shell command to run"},
+                    "timeout": {
+                        "type": "integer",
+                        "description": "Timeout in seconds (default 120)",
+                    },
+                },
+                "required": ["command"],
             },
-            "required": ["command"],
-        },
-        side_effects=[SideEffect.EXECUTE],
-        handler=bash,
-    ))
+            side_effects=[SideEffect.EXECUTE],
+            handler=bash,
+        )
+    )
 
     # -------------------------------------------------------------- read_file
     async def read_file(path: str) -> str:
@@ -71,17 +76,21 @@ def _build_registry(environment: BaseEnvironment) -> ToolRegistry:
             return f"Error reading {path}: {r.stderr}"
         return r.stdout or ""
 
-    registry.add(ToolSpec(
-        name="read_file",
-        description="Read a file from the task container.",
-        input_schema={
-            "type": "object",
-            "properties": {"path": {"type": "string", "description": "Absolute or relative path"}},
-            "required": ["path"],
-        },
-        side_effects=[SideEffect.READ],
-        handler=read_file,
-    ))
+    registry.add(
+        ToolSpec(
+            name="read_file",
+            description="Read a file from the task container.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Absolute or relative path"}
+                },
+                "required": ["path"],
+            },
+            side_effects=[SideEffect.READ],
+            handler=read_file,
+        )
+    )
 
     # ------------------------------------------------------------- write_file
     async def write_file(path: str, content: str) -> str:
@@ -93,20 +102,22 @@ def _build_registry(environment: BaseEnvironment) -> ToolRegistry:
             return f"Error writing {path}: {r.stderr}"
         return f"Wrote {path}"
 
-    registry.add(ToolSpec(
-        name="write_file",
-        description="Write content to a file in the task container.",
-        input_schema={
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "content": {"type": "string", "description": "File content to write"},
+    registry.add(
+        ToolSpec(
+            name="write_file",
+            description="Write content to a file in the task container.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string", "description": "File content to write"},
+                },
+                "required": ["path", "content"],
             },
-            "required": ["path", "content"],
-        },
-        side_effects=[SideEffect.WRITE],
-        handler=write_file,
-    ))
+            side_effects=[SideEffect.WRITE],
+            handler=write_file,
+        )
+    )
 
     # --------------------------------------------------------------- edit_file
     async def edit_file(path: str, old_string: str, new_string: str) -> str:
@@ -125,21 +136,23 @@ def _build_registry(environment: BaseEnvironment) -> ToolRegistry:
             return f"Error writing {path}: {r2.stderr}"
         return f"Edited {path}"
 
-    registry.add(ToolSpec(
-        name="edit_file",
-        description="Replace the first occurrence of old_string with new_string in a container file.",
-        input_schema={
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "old_string": {"type": "string", "description": "Exact text to replace"},
-                "new_string": {"type": "string", "description": "Replacement text"},
+    registry.add(
+        ToolSpec(
+            name="edit_file",
+            description="Replace the first occurrence of old_string with new_string in a container file.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_string": {"type": "string", "description": "Exact text to replace"},
+                    "new_string": {"type": "string", "description": "Replacement text"},
+                },
+                "required": ["path", "old_string", "new_string"],
             },
-            "required": ["path", "old_string", "new_string"],
-        },
-        side_effects=[SideEffect.WRITE],
-        handler=edit_file,
-    ))
+            side_effects=[SideEffect.WRITE],
+            handler=edit_file,
+        )
+    )
 
     # --------------------------------------------------------- list_directory
     async def list_directory(path: str = ".") -> str:
@@ -148,16 +161,20 @@ def _build_registry(environment: BaseEnvironment) -> ToolRegistry:
             return f"Error listing {path}: {r.stderr}"
         return r.stdout or "(empty)"
 
-    registry.add(ToolSpec(
-        name="list_directory",
-        description="List files in a directory inside the task container.",
-        input_schema={
-            "type": "object",
-            "properties": {"path": {"type": "string", "description": "Directory path (default: .)"}},
-        },
-        side_effects=[SideEffect.READ],
-        handler=list_directory,
-    ))
+    registry.add(
+        ToolSpec(
+            name="list_directory",
+            description="List files in a directory inside the task container.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Directory path (default: .)"}
+                },
+            },
+            side_effects=[SideEffect.READ],
+            handler=list_directory,
+        )
+    )
 
     return registry
 

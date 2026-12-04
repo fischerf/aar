@@ -615,9 +615,7 @@ class TestGeminiHttpCompatibility:
             assert declaration["parametersJsonSchema"] == schema
             assert "parameters" not in declaration
             response = {
-                "candidates": [
-                    {"content": {"parts": [{"text": "OK"}]}, "finishReason": "STOP"}
-                ]
+                "candidates": [{"content": {"parts": [{"text": "OK"}]}, "finishReason": "STOP"}]
             }
             if streaming:
                 return httpx.Response(

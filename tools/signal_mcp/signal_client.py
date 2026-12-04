@@ -169,7 +169,7 @@ class SignalClient:
         Generate a device-link URI (for linking as a secondary device).
         Returns the 'tsdevice:/?uuid=…&pub_key=…' URI.
         """
-        data = await self._get(f"/v1/devices/link")
+        data = await self._get("/v1/devices/link")
         uri: str = data.get("deviceLinkUri", data.get("uri", ""))
         log.info("Link URI generated (encode as QR for the Signal app): %s", uri)
         return uri

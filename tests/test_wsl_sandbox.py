@@ -367,7 +367,9 @@ class TestHostAlpinePackageInstall:
             "https://mirror.test/community/x86_64/socat-1.0-r0.apk",
         ]
         assert (tmp_path / "repositories").read_bytes().startswith(b"file:///mnt/c/cache%20dir")
-        assert "apk fetch --simulate --recursive --url --no-network" in run.call_args_list[2].args[1]
+        assert (
+            "apk fetch --simulate --recursive --url --no-network" in run.call_args_list[2].args[1]
+        )
         assert "apk add --no-network" in run.call_args_list[3].args[1]
 
 
@@ -707,8 +709,7 @@ class TestWslDistroSandboxLive:
             pytest.skip(f"{_LIVE_WSL_DISTRO} distro not installed — run: aar sandbox setup")
         sb = WslDistroSandbox(distro_name=_LIVE_WSL_DISTRO)
         result = await sb.execute(
-            "bwrap --ro-bind / / --proc /proc --dev /dev sh -c 'echo bubblewrap-ok' "
-            "&& socat -V"
+            "bwrap --ro-bind / / --proc /proc --dev /dev sh -c 'echo bubblewrap-ok' && socat -V"
         )
         assert result.exit_code == 0, result.stderr
         assert "bubblewrap-ok" in result.stdout

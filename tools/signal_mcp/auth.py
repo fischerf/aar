@@ -1,6 +1,7 @@
 """
 auth.py — Interactive onboarding wizard for Signal MCP
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -27,6 +28,7 @@ E164_RE = re.compile(r"^\+\d{7,15}$")
 # ──────────────────────────────────────────────────────────────────────────────
 # Public entry-point
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 async def run_onboarding(cfg: Optional[SignalConfig] = None) -> SignalConfig:
     """
@@ -116,6 +118,7 @@ async def run_onboarding(cfg: Optional[SignalConfig] = None) -> SignalConfig:
 # ──────────────────────────────────────────────────────────────────────────────
 # Registration helpers
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 async def _register_new_device(client: SignalClient, cfg: SignalConfig) -> None:
     """Register phone number via SMS or voice OTP."""

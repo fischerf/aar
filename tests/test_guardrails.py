@@ -343,9 +343,12 @@ class TestPrematureEndRecovery:
         guardrails = LoopGuardrails(GuardrailsConfig(max_premature_end_recoveries=2))
         session = _make_session_clean()
 
-        assert guardrails.should_continue_after_premature_end(
-            session, "", "Ich werde die Einladung in einer .txt-Datei erst"
-        ) is True
+        assert (
+            guardrails.should_continue_after_premature_end(
+                session, "", "Ich werde die Einladung in einer .txt-Datei erst"
+            )
+            is True
+        )
         assert guardrails.has_recent_failures(session) is False
         msg = guardrails.premature_end_followup(after_failures=False)
         assert "call the tool" in msg and msg != guardrails.premature_end_followup()
@@ -354,7 +357,9 @@ class TestPrematureEndRecovery:
         guardrails = LoopGuardrails(GuardrailsConfig(max_premature_end_recoveries=2))
         session = _make_session_clean()
 
-        assert guardrails.should_continue_after_premature_end(session, "Fertig.", "thinking") is False
+        assert (
+            guardrails.should_continue_after_premature_end(session, "Fertig.", "thinking") is False
+        )
         assert guardrails.should_continue_after_premature_end(session, "", "   ") is False
 
     def test_does_not_trigger_with_any_content(self) -> None:

@@ -16,7 +16,9 @@ PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0" * 32).decode()
 
 
 def test_text_only_prompt_stays_a_string():
-    text, content, problems = _prompt_content([{"type": "text", "text": "hi"}], max_image_bytes=1000)
+    text, content, problems = _prompt_content(
+        [{"type": "text", "text": "hi"}], max_image_bytes=1000
+    )
     assert text == content == "hi"
     assert problems == []
 
@@ -35,7 +37,9 @@ def test_images_become_blocks_before_the_text():
 
 
 def test_image_without_text_gets_a_default_question():
-    _, content, _ = _prompt_content([{"type": "image", "mimeType": "image/png", "data": PNG}], max_image_bytes=1000)
+    _, content, _ = _prompt_content(
+        [{"type": "image", "mimeType": "image/png", "data": PNG}], max_image_bytes=1000
+    )
     assert content[-1].text
 
 
@@ -62,7 +66,10 @@ async def test_prompt_sends_image_to_the_provider(tmp_path):
     sdk_agent._conn = AsyncMock()
 
     resp = await sdk_agent.prompt(
-        prompt=[{"type": "text", "text": "Was ist darauf?"}, {"type": "image", "mimeType": "image/png", "data": PNG}],
+        prompt=[
+            {"type": "text", "text": "Was ist darauf?"},
+            {"type": "image", "mimeType": "image/png", "data": PNG},
+        ],
         session_id=session_id,
     )
 

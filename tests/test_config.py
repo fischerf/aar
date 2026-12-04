@@ -151,7 +151,10 @@ class TestBuildSystemPromptAppRules:
         monkeypatch.setenv("AAR_EXTRA_RULES", os.pathsep.join([str(a), str(missing), "", str(b)]))
 
         prompt = build_system_prompt()
-        order = [prompt.index(s) for s in ("global coding rule", "app rule", "user addition", "project rule")]
+        order = [
+            prompt.index(s)
+            for s in ("global coding rule", "app rule", "user addition", "project rule")
+        ]
         assert order == sorted(order)
         assert "\n---\napp rule\n---\n" in prompt
 
