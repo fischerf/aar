@@ -74,7 +74,7 @@ cffi==2.1.1
 pycparser==3.11
 
 # -- ACP integration --
-agent-client-protocol==0.12.1
+agent-client-protocol==1.1.0
 
 # -- Shared transitive --
 packaging==26.3

@@ -117,7 +117,11 @@ async def run_loop(
                         from agent.core.compaction.compaction import compact_session
 
                         result = await compact_session(
-                            session, provider, _ctx_window, config.compaction
+                            session,
+                            provider,
+                            _ctx_window,
+                            config.compaction,
+                            emit=lambda e: emit(session, on_event, e),
                         )
                         if result:
                             messages = session.to_messages()

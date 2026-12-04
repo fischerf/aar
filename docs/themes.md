@@ -299,6 +299,8 @@ All commands from the scrollable TUI also work in fixed mode:
 | `/model <key>` | Switch to a profile (or `provider/model`) |
 | `/effort` | Show the model's reasoning-effort levels |
 | `/effort <level>` | Switch the reasoning effort (`off`, `default`, or a model level) |
+| `/compact` | Summarize the earlier messages to free up context (see [configuration](configuration.md#context-compaction)) |
+| `/compact <focus>` | Same, telling the summary what to keep |
 | `/status` | Show session info |
 | `/tools` | List available tools |
 | `/policy` | Show safety policy |
@@ -354,7 +356,7 @@ default and is not declared in `KeyBinds`.
 +------------------------------------------------------------------------+
 ```
 
-All `/model`, `/effort`, `/theme`, `/status`, `/tools`, `/policy`, `/clear`, and `/quit` commands work in fixed mode.
+All `/model`, `/effort`, `/compact`, `/theme`, `/status`, `/tools`, `/policy`, `/clear`, and `/quit` commands work in fixed mode.
 
 ### Header styles
 

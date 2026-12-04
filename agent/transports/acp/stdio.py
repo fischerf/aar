@@ -16,6 +16,7 @@ from agent.core.agent import Agent as AarAgent
 from agent.core.config import AgentConfig, ProviderConfig
 from agent.core.events import (
     AssistantMessage,
+    CompactionEvent,
     ContextWindowEvent,
     Event,
     ProviderMeta,
@@ -48,6 +49,9 @@ from .common import (
     _supports_reasoning_effort,
     _model_id_to_provider,
     _side_effects_to_tool_kind,
+    agent_text,
+    client_session_capability,
+    compaction_updates,
     format_command_reply,
 )
 
@@ -127,6 +131,14 @@ class AarAcpAgent:
         a peer that would reject it as method-not-found.
         """
         return bool(getattr(self._client_capabilities, "terminal", False))
+
+    def _compaction_updates(self, event: CompactionEvent) -> list[Any]:
+        """Updates that show a compaction, in the richest form the client accepts."""
+        return compaction_updates(
+            event,
+            compaction=client_session_capability(self._client_capabilities, "compaction"),
+            notices=client_session_capability(self._client_capabilities, "notices"),
+        )
 
     def _spawn(self, coro: Coroutine[Any, Any, Any], *, name: str = "") -> asyncio.Task:
         """Create a tracked fire-and-forget task.
@@ -336,8 +348,25 @@ class AarAcpAgent:
             # The Agent MUST replay the entire conversation via session/update
             # notifications before responding to session/load.
             if self._conn:
+                compaction = client_session_capability(self._client_capabilities, "compaction")
                 for event in session.events:
-                    if isinstance(event, UserMessage) and event.content:
+                    compaction_id = event.data.get("compaction_id")
+                    if isinstance(event, UserMessage) and compaction_id and compaction:
+                        # The summary that replaced earlier messages: a
+                        # compaction in the timeline, not something the user typed.
+                        for update in compaction_updates(
+                            CompactionEvent(
+                                compaction_id=compaction_id,
+                                status="completed",
+                                summary=event.content,
+                            ),
+                            compaction=True,
+                            notices=False,
+                        ):
+                            await self._conn.session_update(
+                                session_id=session_id, update=update, source=self._agent_name
+                            )
+                    elif isinstance(event, UserMessage) and event.content:
                         await self._conn.session_update(
                             session_id=session_id,
                             update=UserMessageChunk(
@@ -845,7 +874,7 @@ class AarAcpAgent:
         session_id: str,
         **kwargs: Any,
     ) -> Any:
-        from acp import PromptResponse, text_block, update_agent_message
+        from acp import PromptResponse
         from acp.schema import (
             AgentThoughtChunk,
             ContentToolCallContent,
@@ -934,22 +963,18 @@ class AarAcpAgent:
 
         _tc_args: dict[str, dict[str, Any]] = {}
         if image_problems:
-            _push(
-                update_agent_message(
-                    text_block("Image not sent to the model: " + "; ".join(image_problems))
-                )
-            )
+            _push(agent_text("Image not sent to the model: " + "; ".join(image_problems)))
 
         def on_event(event: Event) -> None:
             nonlocal streamed_chunks, title_sent, _ctx_window_size
 
             if isinstance(event, StreamChunk) and not event.finished and event.text:
                 streamed_chunks = True
-                _push(update_agent_message(text_block(event.text)))
+                _push(agent_text(event.text))
 
             elif isinstance(event, AssistantMessage) and event.content:
                 if not streamed_chunks:
-                    _push(update_agent_message(text_block(event.content)))
+                    _push(agent_text(event.content))
                 if not title_sent:
                     title_sent = True
                     _push(
@@ -1043,6 +1068,25 @@ class AarAcpAgent:
                     )
                 )
 
+            elif isinstance(event, CompactionEvent):
+                for update in self._compaction_updates(event):
+                    _push(update)
+                if event.context_window > 0:
+                    _ctx_window_size = event.context_window
+                if event.status == "completed" and event.context_window > 0:
+                    # The context shrank: show it before the next model call.
+                    _push(
+                        UsageUpdate(
+                            cost=Cost(
+                                amount=round(getattr(session, "total_cost", 0.0), 6),
+                                currency="usd",
+                            ),
+                            size=event.context_window,
+                            used=event.tokens_after,
+                            session_update="usage_update",
+                        )
+                    )
+
             elif isinstance(event, ContextWindowEvent):
                 # Track the context window capacity so the UsageUpdate below
                 # can send the correct ACP semantics: size=capacity, used=filled.
@@ -1071,12 +1115,21 @@ class AarAcpAgent:
 
         # Handle slash commands locally — no agent loop needed
         cmd = text.strip().split()[0].lower() if text.strip().startswith("/") else ""
+        if cmd == "/compact":
+            stop_reason = await self._compact_now(
+                session_id, session, text.strip()[len(cmd) :].strip(), on_event, _push
+            )
+            if update_tasks:
+                await asyncio.gather(*update_tasks, return_exceptions=True)
+            self._cancel_events.pop(session_id, None)
+            self._store.save(session)
+            return PromptResponse(stop_reason=stop_reason, **_resp_extra)
         if cmd in ("/status", "/tools", "/policy", "/model"):
             cmd_args = (
                 text.strip().split(maxsplit=1)[1] if len(text.strip().split(maxsplit=1)) > 1 else ""
             )
             reply = self._handle_slash_command(cmd, session_id, session, args=cmd_args)
-            _push(update_agent_message(text_block(reply)))
+            _push(agent_text(reply))
             if update_tasks:
                 await asyncio.gather(*update_tasks, return_exceptions=True)
             self._cancel_events.pop(session_id, None)
@@ -1100,7 +1153,7 @@ class AarAcpAgent:
                     except Exception as exc:
                         logger.error("ACP: extension command %r error: %s", cmd_name, exc)
                         reply = f"Extension command error: {exc}"
-                    _push(update_agent_message(text_block(reply)))
+                    _push(agent_text(reply))
                     if update_tasks:
                         await asyncio.gather(*update_tasks, return_exceptions=True)
                     self._cancel_events.pop(session_id, None)
@@ -1130,7 +1183,9 @@ class AarAcpAgent:
         aar_agent = self._make_aar_agent(session_id=session_id, approval_callback=_approval_cb)
         aar_agent.on_event(on_event)
 
-        run_task = asyncio.create_task(aar_agent.run(user_content, session, cancel_event=cancel_event))
+        run_task = asyncio.create_task(
+            aar_agent.run(user_content, session, cancel_event=cancel_event)
+        )
         self._run_tasks[session_id] = run_task
 
         try:
@@ -1325,6 +1380,43 @@ class AarAcpAgent:
             approval_callback=approval_callback or self._default_approval,
             registry=registry,
         )
+
+    async def _compact_now(
+        self,
+        session_id: str,
+        session: Session,
+        instructions: str,
+        on_event: Any,
+        push: Any,
+    ) -> str:
+        """Run ``/compact``: summarize the earlier messages of *session* now.
+
+        Progress and result reach the client through ``on_event`` (as
+        ``compaction_update``, a notice or text, see ``compaction_updates``).
+        Runs as the session's prompt task, so ``session/cancel`` stops it.
+        Returns the ACP stop reason.
+        """
+        compact_agent = self._make_aar_agent(session_id=session_id)
+        compact_agent.on_event(on_event)
+        task = asyncio.create_task(compact_agent.compact(session, instructions))
+        self._run_tasks[session_id] = task
+        try:
+            if await task is None:
+                push(
+                    agent_text(
+                        "Nothing to compact yet: the conversation still fits in the "
+                        "recent part that is kept as it is."
+                    )
+                )
+        except asyncio.CancelledError:
+            logger.info("ACP: /compact cancelled for session %s", session_id)
+            return "cancelled"
+        except Exception as exc:
+            # The failed CompactionEvent has already told the client.
+            logger.warning("ACP: /compact failed for session %s: %s", session_id, exc)
+        finally:
+            self._run_tasks.pop(session_id, None)
+        return "end_turn"
 
     def _handle_slash_command(
         self,
@@ -1534,13 +1626,13 @@ class AarAcpAgent:
         if self._conn is None:
             return
         try:
-            from acp import text_block, update_agent_message
+            update = agent_text(msg)
         except ImportError:
             return
         self._spawn(
             self._conn.session_update(
                 session_id=session_id,
-                update=update_agent_message(text_block(msg)),
+                update=update,
                 source=self._agent_name,
             ),
             name=f"mcp-failure-{session_id}",

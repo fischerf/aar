@@ -72,6 +72,7 @@ the [releases](https://github.com/fischerf/aar-desktop/releases).
 - **Safe by default** — path restrictions, a best-effort command deny-list (keep `require_approval_for_execute` on), and approval gates built in
 - **Modular transports** — the same agent runs from CLI, TUI, web API, or embedded in your code
 - **Persistent sessions** — every run is saved as JSONL and resumable
+- **Context compaction** — `/compact` (or automatic compaction when the context fills up) summarizes the earlier messages of a long thread so it can go on; ACP editors such as Zed show it as a compaction
 - **Observable** — every provider call and tool execution is timed; sessions carry a `trace_id`
 - **Cost-aware** — live token and cost tracking with configurable budget limits and visual warnings
 - **Cancellable** — cooperative and hard cancellation built in

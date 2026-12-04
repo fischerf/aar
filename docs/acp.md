@@ -32,6 +32,8 @@ features accordingly:
 |-------------------|---------------------|
 | `terminal` | Aar registers the [`acp_terminal` tool](#acp-terminal-tool) so the agent can run shell commands through the editor's terminal pane instead of a local subprocess |
 | `fs.read_text_file` / `fs.write_text_file` | Aar routes file reads/writes through the editor (transparent to the agent) |
+| `session.compaction` | Compactions are sent as `compaction_update` (with the summary), also when a session is loaded. Needs SDK 1.0 or newer |
+| `session.notices` | Without `session.compaction`, a finished or failed compaction is sent as a `notice`. Needs SDK 1.0 or newer |
 
 ---
 
@@ -238,6 +240,37 @@ curl -s -N -X POST http://127.0.0.1:8000/runs \
 | `usage_update` | After each provider call — reports token count and estimated cost |
 | `session_info_update` | After the first assistant response — sets the session title in the editor sidebar |
 | `available_commands_update` | Once per session on first prompt — advertises the built-in and extension slash commands; extension commands registered with `hint=` carry it as `input.hint` |
+| `compaction_update` / `notice` | When earlier messages are summarized (`/compact` or automatic), see [Context compaction](#context-compaction) |
+
+### Context compaction
+
+Long threads can be compacted: the earlier messages are replaced by one summary
+written by the model, and the latest messages stay as they are (see
+[configuration](configuration.md#context-compaction)). Aar handles compaction
+itself; the editor only displays it.
+
+- **`/compact [focus]`** is advertised in `available_commands_update` and runs
+  as a normal `session/prompt` turn. It does not go to the model as a message.
+  `session/cancel` stops it (`stop_reason: "cancelled"`).
+- **Automatic** compaction runs inside a prompt turn when the session config
+  uses `context_strategy: "summarize"` with `compaction.enabled` and a
+  `context_window`.
+
+How the editor sees it depends on the client capabilities from `initialize`:
+
+| Client advertises | Aar sends |
+|---|---|
+| `session.compaction` | `compaction_update` with `status: "in_progress"`, then `completed` (with the summary as `summary`), `failed` (with `error`) or `cancelled`. On `session/load` the stored summary is replayed as a `completed` compaction instead of a user message |
+| `session.notices` only | One `notice` when it ends: `info` "Context compacted" with the before/after token estimate, or `warning` when it failed |
+| neither | One italic line of agent text when it ends |
+
+After a completed compaction Aar also sends a `usage_update` with the smaller
+context, when a context window is configured. Aar never asks the editor to drop
+earlier messages: the full thread stays visible, only the model's context shrinks.
+
+`compaction_update` and `notice` exist from `agent-client-protocol` 1.0 on.
+With older SDKs the `session` capabilities are not parsed, so editors get the
+text line.
 
 ### Extension UI panels (`_aar/panel_*`)
 
@@ -545,12 +578,13 @@ it. Only `aar acp` (stdio) and `create_acp_asgi_app` need it at runtime.
 
 ### Supported SDK versions
 
-Aar declares `agent-client-protocol>=0.10.0,<1.0` and is tested against the
-minimum and latest stable releases (0.10.0 and 0.12.1). Those versions speak
-**wire protocol version 1**, so an Aar agent built on an older SDK still
-interoperates with a newer client; it simply does not advertise newer
-capabilities. The 1.0 release candidates contain breaking schema and helper-API
-changes and remain unsupported until Aar completes a dedicated migration.
+Aar declares `agent-client-protocol>=0.10.0,<2.0` and is tested against
+0.10.0 and 1.1.0. All of them speak **wire protocol version 1**, so an Aar agent
+built on an older SDK still interoperates with a newer client; it simply does not
+use newer features. Session compaction updates and notices need 1.0 or newer.
+1.0 removed the `acp.text_block` / `acp.update_agent_message` helpers; Aar
+builds those updates from the `acp.schema` classes instead (`agent_text()` in
+`transports/acp/common.py`), which exist in every supported version.
 
 One behavioural note for 0.12+: the *unstable* `session/set_model` method was
 removed (`SetSessionModelResponse`, `SetSessionModelRequest`, `ModelInfo` and

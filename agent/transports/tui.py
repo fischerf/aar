@@ -392,6 +392,7 @@ class TUIRenderer:
             "quit",
             "model",
             "effort",
+            "compact",
             "status",
             "tools",
             "policy",
@@ -578,6 +579,19 @@ async def run_tui(
                 from agent.core.effort import effort_command
 
                 result = await effort_command(agent, stripped[len("/effort") :])
+                if result.error:
+                    style = renderer.theme.error.border_style
+                else:
+                    style = "green" if result.changed else ""
+                renderer.console.print(Text(result.text, style=style))
+                continue
+            elif stripped.lower() == "/compact" or stripped.lower().startswith("/compact "):
+                from agent.core.compaction.command import compact_command
+
+                renderer.console.print(Text("Compacting the conversation…", style="dim"))
+                result = await compact_command(agent, session, stripped[len("/compact") :])
+                if result.changed:
+                    store.save(session)
                 if result.error:
                     style = renderer.theme.error.border_style
                 else:

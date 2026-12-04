@@ -516,6 +516,17 @@ async def _async_chat_loop(
                 console.print(Text(result.text, style=style or ""))
                 continue
 
+            if stripped.lower() == "/compact" or stripped.lower().startswith("/compact "):
+                from agent.core.compaction.command import compact_command
+
+                console.print("[dim]Compacting the conversation…[/]")
+                result = await compact_command(agent, session, stripped[len("/compact") :])
+                if result.changed:
+                    store.save(session)
+                style = "red" if result.error else "green" if result.changed else ""
+                console.print(Text(result.text, style=style))
+                continue
+
             # --- Extension slash-commands --------------------------------
             if stripped.startswith("/"):
                 cmd_name = stripped[1:].split()[0].lower()

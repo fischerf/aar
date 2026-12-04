@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Context compaction for ACP editors and `/compact`** — `/compact [focus]`
+  in Zed (and other ACP editors), `chat`, `tui` and `tui --fixed` replaces the
+  earlier messages of a long thread with a model-written summary and keeps the
+  latest messages, so the session can go on without hitting the context
+  window. Automatic compaction (`context_strategy: "summarize"` +
+  `compaction.enabled`) now reports itself too: a typed `CompactionEvent`
+  (`in_progress` → `completed` / `failed` / `cancelled`). ACP clients that
+  advertise `session.compaction` get `compaction_update` (also when a session
+  is loaded), clients with `session.notices` a `notice`, others a line of text;
+  a `usage_update` follows with the smaller context. See
+  [docs/acp.md](docs/acp.md#context-compaction) and
+  [docs/configuration.md](docs/configuration.md#context-compaction).
 - **`/effort` in `chat`, `tui` and `tui --fixed`** — shows the active model's
   reasoning-effort levels and switches between them for the session
   (`/effort xhigh`, `/effort off`, `/effort default`). Levels are per model:
@@ -100,6 +112,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state across runs instead of being rebuilt and discarded on every run.
 
 ### Changed
+- **`agent-client-protocol` 1.x supported** — the ACP extra now allows
+  `>=0.10.0,<2.0` (tested with 0.10.0 and 1.1.0), and `requirements.txt` pins
+  1.1.0. Compaction updates and notices need 1.0 or newer; older SDKs fall back
+  to text.
 - **Dependency baseline refreshed** — the reproducible requirements set now uses the
   latest compatible stable releases, including `agent-client-protocol` 0.12.1 and
   MCP 1.30.0. ACP remains compatible with 0.10.x but is capped below the breaking

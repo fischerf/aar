@@ -98,15 +98,21 @@ class Session(BaseModel):
         """
         return events_to_messages(self.events)
 
-    def apply_compaction(self, cut_event_index: int, summary_content: str) -> None:
+    def apply_compaction(
+        self, cut_event_index: int, summary_content: str, compaction_id: str = ""
+    ) -> None:
         """Replace events before *cut_event_index* with a summary UserMessage.
 
         This is called by the compaction module after generating a
         structured summary of older conversation messages.  The session's
         event list is modified in-place so subsequent ``to_messages()``
-        calls return the compacted context.
+        calls return the compacted context. *compaction_id* is stored in the
+        summary's ``data`` so transports can show it as a compaction, not as
+        something the user typed.
         """
         summary_event = UserMessage(content=summary_content)
+        if compaction_id:
+            summary_event.data["compaction_id"] = compaction_id
         self.events = [summary_event] + self.events[cut_event_index:]
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from agent.core.config import AgentConfig, ProviderConfig
 from agent.core.events import ContentBlock, Event, SessionEvent
@@ -20,6 +20,9 @@ from agent.tools.builtin.filesystem import register_filesystem_tools
 from agent.tools.builtin.shell import SHELL_TOOL_NAMES, register_configured_shell_tools
 from agent.tools.execution import ToolExecutor
 from agent.tools.registry import ToolRegistry
+
+if TYPE_CHECKING:
+    from agent.core.compaction import CompactionResult
 
 logger = logging.getLogger(__name__)
 
@@ -407,6 +410,36 @@ class Agent:
         )
 
         return session
+
+    async def compact(
+        self,
+        session: Session,
+        instructions: str = "",
+    ) -> CompactionResult | None:
+        """Summarize the earlier messages of *session* now (``/compact``).
+
+        Works whatever ``context_strategy`` is configured: the last
+        ``compaction.keep_recent_tokens`` (at least the latest turn) stay
+        verbatim, everything before becomes one summary message. *instructions*
+        tells the summary what to focus on. Emits
+        :class:`~agent.core.events.CompactionEvent` to the event callbacks and
+        records it on the session.
+
+        Returns ``None`` when there is nothing to compact yet. Exceptions from
+        the summary call are raised after a ``failed`` event.
+        """
+        from agent.core.compaction import compact_session
+
+        self.last_session = session
+        return await compact_session(
+            session,
+            self.provider,
+            self.config.effective_context_window(),
+            self.config.compaction,
+            force=True,
+            instructions=instructions,
+            emit=self.emit,
+        )
 
     async def chat(
         self,

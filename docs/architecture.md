@@ -375,6 +375,8 @@ All events extend `Event` (`agent/core/events.py`) and carry a `type` field from
 | `StreamChunk` | `stream_chunk` | `text`, `reasoning_text`, `finished` |
 | `SessionEvent` | `session` | `action` |
 | `SubAgentEvent` | `subagent` | `agent_name`, `task`, `status`, `child_session_id`, `steps`, `duration_ms` |
+| `ContextWindowEvent` | `context_window` | `ctx_tokens`, `ctx_window`, `msgs_dropped`, `strategy` |
+| `CompactionEvent` | `compaction` | `compaction_id`, `status` (`in_progress` → `completed` / `failed` / `cancelled`), `trigger` (`auto` / `manual`), `tokens_before`, `tokens_after`, `summary` |
 
 Events are Pydantic models — fully serializable and type-safe. Subscribe with `agent.on_event(callback)`.
 

@@ -496,6 +496,41 @@ config = AgentConfig(
 
 > For full details on how token counts flow through the system, how each transport displays them, and per-provider caveats, see **[Tokens, costs, and budgets](tokens.md)**.
 
+## Context compaction
+
+Compaction replaces the earlier messages of a long session with one structured
+summary written by the model (goal, progress, decisions, next steps, touched
+files). The latest `compaction.keep_recent_tokens` stay as they are. The session
+can then go on without hitting the context window and without a fresh start.
+
+**By hand: `/compact [focus]`** in `chat`, `tui`, `tui --fixed` and in ACP
+editors (Zed). It works with any `context_strategy` and needs no
+`context_window`. The text after the command tells the summary what to keep,
+e.g. `/compact keep the API decisions and the failing test names`. A session
+with only one turn has nothing to compact.
+
+**Automatically** when the context is nearly full: set a context window and
+the `summarize` strategy, and enable compaction:
+
+```json
+{
+  "context_strategy": "summarize",
+  "compaction": { "enabled": true, "reserve_tokens": 16384, "keep_recent_tokens": 20000 },
+  "providers": { "qwen4": { "context_window": 131072 } }
+}
+```
+
+Before each model call the loop estimates the context. Above
+`context_window - reserve_tokens` it compacts. If the summary call fails, it
+falls back to trimming old messages. Every compaction costs one extra model
+call. A second compaction updates the previous summary instead of summarizing
+the summary.
+
+Each compaction emits a `CompactionEvent` (`in_progress`, then `completed`,
+`failed` or `cancelled`). ACP editors get it as `compaction_update`, as a
+notice, or as a line of text, depending on what they support (see
+[ACP](acp.md#context-compaction)).
+
 ## Runtime guardrails
 
 `GuardrailsConfig` provides mechanical safety nets for the agent loop — things that cannot be expressed as system prompt instructions.

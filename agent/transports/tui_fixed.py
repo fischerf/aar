@@ -554,6 +554,7 @@ class FixedTUIRenderer:
             "quit",
             "model",
             "effort",
+            "compact",
             "status",
             "tools",
             "policy",
@@ -1476,6 +1477,22 @@ class AarFixedApp(App):
             from agent.core.effort import effort_command
 
             result = await effort_command(self._agent, stripped[len("/effort") :])
+            if result.error:
+                style = t.error.border_style
+            else:
+                style = "green" if result.changed else ""
+            await _write(Text(result.text, style=style))
+            return
+        elif stripped.lower() == "/compact" or stripped.lower().startswith("/compact "):
+            from agent.core.compaction.command import compact_command
+
+            if self._agent_running:
+                await _write(Text("Wait until the agent is idle, then /compact.", style=t.dim_text))
+                return
+            await _write(Text("Compacting the conversation…", style=t.dim_text))
+            result = await compact_command(self._agent, self._session, stripped[len("/compact") :])
+            if result.changed and self._session is not None:
+                self._store.save(self._session)
             if result.error:
                 style = t.error.border_style
             else:
