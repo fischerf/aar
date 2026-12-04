@@ -68,7 +68,7 @@ the [releases](https://github.com/fischerf/aar-desktop/releases).
 - **Thin core loop** — the main execution path is small and readable at a glance
 - **Typed event model** — every message, tool call, and result is a typed, serializable event
 - **Provider-agnostic** — swap between Anthropic, OpenAI, Ollama, Gemini, or any OpenAI-compatible endpoint without changing agent code
-- **Runtime provider switching** — switch between configured providers mid-session with `/model`; conversation history is preserved
+- **Runtime provider switching** — switch between configured providers mid-session with `/model`; conversation history is preserved. `/effort` changes the model's reasoning effort the same way
 - **Safe by default** — path restrictions, a best-effort command deny-list (keep `require_approval_for_execute` on), and approval gates built in
 - **Modular transports** — the same agent runs from CLI, TUI, web API, or embedded in your code
 - **Persistent sessions** — every run is saved as JSONL and resumable
@@ -160,30 +160,40 @@ Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or point `base_url`
 > /model ollama/llama3
 ```
 
-### Ollama Qwen3.8 reasoning effort
+### Reasoning effort
 
-Qwen3.8 supports configurable reasoning depth. Add `reasoning_effort` to the Ollama provider's
-`extra` settings:
+Thinking models can reason more or less deeply. Set a default level per profile in `extra`:
 
 ```json
 {
   "provider": {
     "name": "ollama",
-    "model": "qwen3.8:latest",
+    "model": "qwen4:35b-a3b",
     "extra": {
       "supports_reasoning": true,
-      "reasoning_effort": "medium"
+      "reasoning_effort": "high"
     }
   }
 }
 ```
 
-Supported values are `xhigh` (the model default), `medium`, and `low`. Aar forwards the value as
-Ollama's `options.reasoning_effort` for streaming and non-streaming requests while emitting the
-separate thinking trace as typed reasoning events.
+and change it during a session with `/effort` in `chat`, `tui` and `tui --fixed`:
 
-When Qwen3.8 is active through `aar acp`, compatible editors also show a per-session **Reasoning
-effort** selector. Changes apply to the next prompt without modifying the configuration file.
+```
+> /effort
+Reasoning effort for ollama/qwen4:35b-a3b: high
+Levels: off, low, medium, high, xhigh, max
+> /effort xhigh
+> /effort default
+```
+
+Levels differ per model. For Ollama they come from the model itself (Qwen4 `off … max`, Qwen3.8
+`off, low, medium, xhigh`, Gemma 4 `off, on`); Aar sends the level as Ollama's `think` value. For
+OpenAI-compatible providers the level is sent as `reasoning_effort`; declare the model's levels in
+`extra.reasoning_levels` to have `/effort` check them.
+
+Through `aar acp`, compatible editors also show a per-session **Reasoning effort** selector for
+Ollama profiles. Changes apply to the next prompt without modifying the configuration file.
 
 See [Providers — Ollama](docs/providers.md#ollama) for additional Ollama options.
 

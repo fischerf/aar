@@ -21,6 +21,7 @@ FRAMEWORK_EXTRA_KEYS: frozenset[str] = frozenset(
         "prompt_caching",
         "quota",
         "read_timeout",
+        "reasoning_levels",
         "supports_audio",
         "supports_reasoning",
         "supports_tools",
@@ -63,6 +64,27 @@ class StreamDelta:
 
 
 @dataclass
+class ReasoningLevels:
+    """The reasoning-effort levels a model accepts (see ``/effort``).
+
+    ``levels`` is empty when the model cannot reason at all. ``"off"`` and
+    ``"on"`` stand for switching thinking off and on without a level.
+    ``default`` is the level the model uses when none is set, if known.
+    """
+
+    levels: list[str] = field(default_factory=list)
+    default: str | None = None
+
+
+def configured_reasoning_levels(config: ProviderConfig) -> ReasoningLevels | None:
+    """Levels declared in the profile as ``extra.reasoning_levels``, if any."""
+    raw = config.extra.get("reasoning_levels")
+    if not isinstance(raw, list):
+        return None
+    return ReasoningLevels(levels=[str(v) for v in raw if str(v)])
+
+
+@dataclass
 class ProviderCapabilities:
     """Introspectable summary of what a provider supports."""
 
@@ -101,6 +123,19 @@ class Provider(ABC):
     @property
     def supports_reasoning(self) -> bool:
         return False
+
+    @property
+    def supports_reasoning_effort(self) -> bool:
+        """True when ``extra.reasoning_effort`` reaches the model (``/effort``)."""
+        return False
+
+    async def reasoning_levels(self) -> ReasoningLevels | None:
+        """The effort levels this model accepts, or ``None`` when unknown.
+
+        The base implementation only knows levels declared in the profile as
+        ``extra.reasoning_levels``; providers that can ask the model override it.
+        """
+        return configured_reasoning_levels(self.config)
 
     @property
     def supports_streaming(self) -> bool:

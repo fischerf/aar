@@ -281,10 +281,12 @@ Some providers surface a chain-of-thought before the final answer. Aar stores th
 | Ollama deepseek-r1 / qwen3 | Native thinking field / `<think>` tags | `extra={"supports_reasoning": True}` |
 | OpenAI o1 / o3 | Built-in | Automatic — no config needed |
 
-For Ollama Qwen3.8, tune reasoning depth with
-`extra={"supports_reasoning": True, "reasoning_effort": "medium"}`. Supported values are
-`"xhigh"` (the model default), `"medium"`, and `"low"`. ACP sessions also advertise this as a
-`thought_level` selector.
+For Ollama models with effort levels (Qwen3.8, Qwen4, …), tune reasoning depth with
+`extra={"supports_reasoning": True, "reasoning_effort": "low"}`, or during a session with
+`/effort <level>`. The levels differ per model; `/effort` lists them (e.g. Qwen4 `off, low,
+medium, high, xhigh, max`, Qwen3.8 `off, low, medium, xhigh`), and `"off"` turns thinking off.
+ACP sessions also advertise a `thought_level` selector. See
+[Providers — reasoning effort](providers.md#reasoning-effort-effort).
 
 ### Tips for reasoning models
 

@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`/effort` in `chat`, `tui` and `tui --fixed`** — shows the active model's
+  reasoning-effort levels and switches between them for the session
+  (`/effort xhigh`, `/effort off`, `/effort default`). Levels are per model:
+  Ollama reports them itself (Qwen4 `off…max`, Qwen3.8 `off, low, medium,
+  xhigh`, Gemma 4 `off, on`), other providers use `extra.reasoning_levels`.
+  `"off"`/`"on"` as `reasoning_effort` now switch Ollama thinking off or on.
+  See [docs/providers.md](docs/providers.md#reasoning-effort-effort).
 - **Windows desktop MCP server** (`tools/windows_mcp/`, config
   `tools/mcp_windows.json`) — lets the agent operate ordinary Windows
   programs through the UI Automation accessibility tree: `list_windows`,

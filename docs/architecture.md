@@ -32,7 +32,7 @@ agent/
 │   ├── base.py               # Provider ABC + ProviderResponse
 │   ├── anthropic.py          # tools, streaming, extended thinking
 │   ├── openai.py             # tools, streaming, Azure / Together via base_url
-│   ├── ollama.py             # tools, thinking extraction, Qwen3.8 reasoning effort
+│   ├── ollama.py             # tools, thinking extraction, per-model reasoning effort
 │   ├── gemini.py             # tools, streaming, thinking; SDK + HTTP modes
 │   └── generic.py            # any OpenAI-compatible endpoint
 │
@@ -170,7 +170,13 @@ class Provider(ABC):
     async def complete(self, messages, tools, system) -> ProviderResponse
     async def stream(self, messages, tools, system) -> AsyncIterator[StreamDelta]
     def capabilities(self) -> ProviderCapabilities
+    supports_reasoning_effort: bool                        # property, default False
+    async def reasoning_levels(self) -> ReasoningLevels | None
 ```
+
+`reasoning_levels()` returns the effort levels the active model accepts (and its default) for
+`/effort` (`agent/core/effort.py`). The base implementation only knows levels declared as
+`extra.reasoning_levels`; Ollama asks `/api/show`; `None` means unknown.
 
 `ProviderResponse` normalizes `content`, `tool_calls`, `stop_reason`, `reasoning`, provider `meta`,
 and optional `stop_details`. `StreamDelta` carries text, reasoning, tool-call deltas, and the final
@@ -180,7 +186,7 @@ provider metadata without exposing provider-specific response types to the core 
 |----------|--------|-----|----------|
 | Anthropic | `anthropic.py` | `anthropic` | Tools, streaming, extended thinking |
 | OpenAI | `openai.py` | `openai` | Tools, streaming, Azure/Together via `base_url` |
-| Ollama | `ollama.py` | `httpx` | Tools, streaming, native thinking extraction, Qwen3.8 reasoning effort |
+| Ollama | `ollama.py` | `httpx` | Tools, streaming, native thinking extraction, per-model reasoning effort |
 | Gemini | `gemini.py` | `google-genai` / `httpx` | Tools, streaming, thinking; SDK mode (standard API) + HTTP mode (custom endpoints) |
 | Generic | `generic.py` | `httpx` | Tools, streaming, any OpenAI-compatible endpoint |
 
@@ -199,7 +205,7 @@ The Ollama adapter uses the native `/api/chat` endpoint. Provider-neutral fields
 settings in `ProviderConfig.extra` are forwarded into the same object after framework-only keys
 have been removed.
 
-For Qwen3.8, this makes reasoning depth a model option:
+For models with effort levels (Qwen3.8, Qwen4, …), this makes reasoning depth a model option:
 
 ```python
 ProviderConfig(
@@ -217,9 +223,11 @@ Both `complete()` and `stream()` produce the following relevant request shape:
 }
 ```
 
-`think` is `true` when no `reasoning_effort` is set, otherwise the effort level itself: Ollama
-reads the level only from `think` and drops `options.reasoning_effort` as an invalid option.
-Qwen3.8 and Qwen4 accept `xhigh`, `medium`, or `low` (Qwen4 maps `medium` to its `high`). Response
+`think` is the effort level itself when `reasoning_effort` is set (`"off"`/`"on"` become
+`false`/`true`): Ollama reads the level only from `think` and drops `options.reasoning_effort` as
+an invalid option. Without a level, `think` is `true` when `supports_reasoning` is set and left
+out otherwise. The valid levels differ per model and come from Ollama's `/api/show`
+(`OllamaProvider.reasoning_levels()`). Response
 thinking is normalized into `ReasoningBlock` instances or streaming `reasoning_delta` values, so
 the core loop and transports do not depend on Ollama's response format.
 
@@ -417,8 +425,10 @@ All transports share the same `AgentConfig` schema. Transport-specific behavior 
 ### ACP session configuration
 
 The stdio ACP transport advertises ordered `configOptions` from
-`transports/acp/common.py`. The Qwen3.8 reasoning control uses ACP's standard
-`category="thought_level"` and offers `xhigh`, `medium`, and `low`.
+`transports/acp/common.py`. The reasoning control (shown for Ollama profiles that set
+`reasoning_effort` and for every `qwen3.8` profile) uses ACP's standard `category="thought_level"`
+and offers the fixed choices `xhigh`, `medium`, and `low`. The terminal transports use `/effort`
+instead, which reads the levels of the active model.
 
 When the client calls `session/set_config_option`, `AarAcpAgent` creates a copied
 `ProviderConfig` with the selected value in `extra.reasoning_effort` and stores it in

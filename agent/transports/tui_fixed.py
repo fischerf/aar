@@ -553,6 +553,7 @@ class FixedTUIRenderer:
             "help",
             "quit",
             "model",
+            "effort",
             "status",
             "tools",
             "policy",
@@ -1470,6 +1471,16 @@ class AarFixedApp(App):
                     header.refresh_info()
                 except (ValueError, Exception) as exc:
                     await _write(Text(str(exc), style=t.error.border_style))
+            return
+        elif stripped.lower() == "/effort" or stripped.lower().startswith("/effort "):
+            from agent.core.effort import effort_command
+
+            result = await effort_command(self._agent, stripped[len("/effort") :])
+            if result.error:
+                style = t.error.border_style
+            else:
+                style = "green" if result.changed else ""
+            await _write(Text(result.text, style=style))
             return
         elif stripped.lower().startswith("/theme"):
             parts = stripped.split(maxsplit=1)

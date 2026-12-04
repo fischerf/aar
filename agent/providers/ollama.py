@@ -12,7 +12,14 @@ import httpx
 from agent.core.config import ProviderConfig
 from agent.core.events import ProviderMeta, StopReason, ToolCall
 from agent.core.multimodal import tool_images_followup_message
-from agent.providers.base import FRAMEWORK_EXTRA_KEYS, Provider, ProviderResponse, StreamDelta
+from agent.providers.base import (
+    FRAMEWORK_EXTRA_KEYS,
+    Provider,
+    ProviderResponse,
+    ReasoningLevels,
+    StreamDelta,
+    configured_reasoning_levels,
+)
 from agent.providers._text_tool_calls import may_be_text_tool_call, parse_text_tool_calls
 from agent.providers.errors import translate_provider_errors
 
@@ -38,6 +45,8 @@ class OllamaProvider(Provider):
             timeout=httpx.Timeout(read_timeout, connect=10.0),
         )
         self._keep_alive = config.extra.get("keep_alive", "5m")
+        # Effort levels per model, from /api/show (see reasoning_levels()).
+        self._levels_cache: dict[str, ReasoningLevels] = {}
 
     @property
     def name(self) -> str:
@@ -64,16 +73,56 @@ class OllamaProvider(Provider):
         # False unconditionally; the config flag is kept for forward compat.
         return False
 
-    def _think_value(self) -> bool | str:
-        """The ``think`` field: a reasoning-effort level if one is set, else ``True``.
+    @property
+    def supports_reasoning_effort(self) -> bool:
+        return True
 
-        Ollama takes the level only through ``think`` (``"low"``, ``"xhigh"``, …)
-        and drops an ``options.reasoning_effort`` as an invalid option. Valid
-        levels depend on the model's renderer; Qwen3.8 and Qwen4 accept
-        ``low``, ``medium`` and ``xhigh``.
+    async def reasoning_levels(self) -> ReasoningLevels | None:
+        """The model's thinking levels as Ollama reports them in ``/api/show``.
+
+        Ollama lists them as ``thinking.values``, e.g. ``[false, "low", "high"]``
+        for Qwen4 or ``[false, true]`` for models with on/off thinking only;
+        ``false``/``true`` become ``"off"``/``"on"``. A model without the
+        ``thinking`` capability gets an empty list. Levels declared in
+        ``extra.reasoning_levels`` take precedence. ``None`` when Ollama cannot
+        be asked.
+        """
+        configured = configured_reasoning_levels(self.config)
+        if configured is not None:
+            return configured
+        model = self.config.model
+        if model in self._levels_cache:
+            return self._levels_cache[model]
+        try:
+            resp = await self._client.post("/api/show", json={"model": model})
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001 — any failure means "unknown"
+            logger.debug("could not read thinking levels of %s: %s", model, exc)
+            return None
+        levels = _levels_from_show(data)
+        self._levels_cache[model] = levels
+        return levels
+
+    def _think_value(self) -> bool | str | None:
+        """The ``think`` field, or ``None`` to leave it out.
+
+        A reasoning-effort level is sent as is (``"low"``, ``"xhigh"``, …):
+        Ollama reads the level only from ``think`` and drops an
+        ``options.reasoning_effort`` as an invalid option. ``"off"`` and
+        ``"on"`` switch thinking off or on without a level. Without a level,
+        ``think`` is ``true`` when ``supports_reasoning`` is set and left out
+        otherwise.
         """
         effort = self.config.extra.get("reasoning_effort")
-        return str(effort) if effort else True
+        if effort:
+            value = str(effort)
+            if value.lower() in ("off", "false"):
+                return False
+            if value.lower() in ("on", "true"):
+                return True
+            return value
+        return True if self.supports_reasoning else None
 
     def _apply_context_window(self, options: dict[str, Any]) -> None:
         """Ask Ollama for ``context_window`` tokens unless ``extra.num_ctx`` says otherwise.
@@ -118,8 +167,9 @@ class OllamaProvider(Provider):
             payload["tools"] = _convert_tools(tools)
 
         # Thinking mode (Ollama 0.20+)
-        if self.supports_reasoning:
-            payload["think"] = self._think_value()
+        think = self._think_value()
+        if think is not None:
+            payload["think"] = think
 
         # Keep-alive
         payload["keep_alive"] = self._keep_alive
@@ -247,8 +297,9 @@ class OllamaProvider(Provider):
         if tools and self.supports_tools:
             payload["tools"] = _convert_tools(tools)
 
-        if self.supports_reasoning:
-            payload["think"] = self._think_value()
+        think = self._think_value()
+        if think is not None:
+            payload["think"] = think
 
         payload["keep_alive"] = self._keep_alive
 
@@ -517,6 +568,28 @@ def _ollama_user_message(content: list[dict[str, Any]]) -> dict[str, Any]:
             len(audio_blocks),
         )
     return api_msg
+
+
+def _levels_from_show(data: dict[str, Any]) -> ReasoningLevels:
+    """Read the thinking levels from an ``/api/show`` response."""
+
+    def name(value: Any) -> str:
+        if value is True:
+            return "on"
+        if value is False:
+            return "off"
+        return str(value)
+
+    thinking = data.get("thinking")
+    if isinstance(thinking, dict) and isinstance(thinking.get("values"), list):
+        default = thinking.get("default")
+        return ReasoningLevels(
+            levels=[name(v) for v in thinking["values"]],
+            default=name(default) if default is not None else None,
+        )
+    if "thinking" in (data.get("capabilities") or []):
+        return ReasoningLevels(levels=["off", "on"], default="on")
+    return ReasoningLevels(levels=[])
 
 
 def _convert_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -56,6 +56,13 @@ class OpenAIProvider(Provider):
         return False
 
     @property
+    def supports_reasoning_effort(self) -> bool:
+        # extra.reasoning_effort is forwarded as the API's reasoning_effort
+        # parameter. Its levels differ per model; declare them in
+        # extra.reasoning_levels to have /effort check them.
+        return True
+
+    @property
     def supports_structured_output(self) -> bool:
         return True
 

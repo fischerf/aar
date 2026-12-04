@@ -387,7 +387,18 @@ class TUIRenderer:
         if not self.layout.welcome.visible:
             return
         t = self.theme
-        builtin = ["help", "quit", "model", "status", "tools", "policy", "theme", "clear", "panel"]
+        builtin = [
+            "help",
+            "quit",
+            "model",
+            "effort",
+            "status",
+            "tools",
+            "policy",
+            "theme",
+            "clear",
+            "panel",
+        ]
         cmds = builtin + list(extra_commands or [])
         cmds_markup = " ".join(f"[bold]/{c}[/]" for c in cmds)
         self.console.print(
@@ -562,6 +573,16 @@ async def run_tui(
                         renderer.console.print(f"[green]Switched to {desc}[/]")
                     except (ValueError, Exception) as exc:
                         renderer.console.print(f"[{renderer.theme.error.border_style}]{exc}[/]")
+                continue
+            elif stripped.lower() == "/effort" or stripped.lower().startswith("/effort "):
+                from agent.core.effort import effort_command
+
+                result = await effort_command(agent, stripped[len("/effort") :])
+                if result.error:
+                    style = renderer.theme.error.border_style
+                else:
+                    style = "green" if result.changed else ""
+                renderer.console.print(Text(result.text, style=style))
                 continue
             elif stripped.lower().startswith("/theme"):
                 parts = stripped.split(maxsplit=1)

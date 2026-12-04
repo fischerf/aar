@@ -12,6 +12,7 @@ import typer
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.text import Text
 
 from agent.core.agent import Agent
 from agent.core.config import AgentConfig, ProviderConfig, load_config
@@ -505,6 +506,14 @@ async def _async_chat_loop(
                         console.print(f"[green]Switched to {desc}[/]")
                     except (ValueError, Exception) as exc:
                         console.print(f"[red]{exc}[/]")
+                continue
+
+            if stripped.lower() == "/effort" or stripped.lower().startswith("/effort "):
+                from agent.core.effort import effort_command
+
+                result = await effort_command(agent, stripped[len("/effort") :])
+                style = "red" if result.error else "green" if result.changed else None
+                console.print(Text(result.text, style=style or ""))
                 continue
 
             # --- Extension slash-commands --------------------------------
