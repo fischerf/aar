@@ -476,7 +476,7 @@ class TestOllamaNormalization:
         assert "reason about this" in result.reasoning[0].content
 
     @pytest.mark.asyncio
-    async def test_reasoning_effort_is_sent_as_model_option(self):
+    async def test_reasoning_effort_is_sent_as_think_level(self):
         provider = self._make_provider(
             supports_reasoning=True,
             reasoning_effort="medium",
@@ -495,8 +495,10 @@ class TestOllamaNormalization:
         await provider.complete([{"role": "user", "content": "Think"}])
 
         payload = provider._client.post.await_args.kwargs["json"]
-        assert payload["think"] is True
-        assert payload["options"]["reasoning_effort"] == "medium"
+        # Ollama drops options.reasoning_effort as an invalid option; the
+        # level only takes effect as the "think" value.
+        assert payload["think"] == "medium"
+        assert "reasoning_effort" not in payload["options"]
         assert "reasoning_effort" not in payload
 
     @pytest.mark.asyncio
@@ -994,7 +996,7 @@ class TestOllamaStreamFlushOnTruncation:
         return OllamaProvider(ProviderConfig(name="ollama", model="llama3"))
 
     @pytest.mark.asyncio
-    async def test_stream_sends_reasoning_effort_as_model_option(self):
+    async def test_stream_sends_reasoning_effort_as_think_level(self):
         import json as _json
 
         from agent.providers.ollama import OllamaProvider
@@ -1012,8 +1014,8 @@ class TestOllamaStreamFlushOnTruncation:
         _ = [d async for d in provider.stream([{"role": "user", "content": "hi"}])]
 
         payload = provider._client.stream.call_args.kwargs["json"]
-        assert payload["think"] is True
-        assert payload["options"]["reasoning_effort"] == "low"
+        assert payload["think"] == "low"
+        assert "reasoning_effort" not in payload["options"]
         assert "reasoning_effort" not in payload
 
     @pytest.mark.asyncio

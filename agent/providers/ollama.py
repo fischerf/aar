@@ -20,6 +20,9 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
+# reasoning_effort travels as the "think" field, never as a model option.
+_OLLAMA_SKIP_KEYS = FRAMEWORK_EXTRA_KEYS | {"reasoning_effort"}
+
 
 class OllamaProvider(Provider):
     """Adapter for the Ollama REST API (/api/chat)."""
@@ -60,6 +63,17 @@ class OllamaProvider(Provider):
         # Ollama does not support audio input as of v0.20.  This returns
         # False unconditionally; the config flag is kept for forward compat.
         return False
+
+    def _think_value(self) -> bool | str:
+        """The ``think`` field: a reasoning-effort level if one is set, else ``True``.
+
+        Ollama takes the level only through ``think`` (``"low"``, ``"xhigh"``, …)
+        and drops an ``options.reasoning_effort`` as an invalid option. Valid
+        levels depend on the model's renderer; Qwen3.8 and Qwen4 accept
+        ``low``, ``medium`` and ``xhigh``.
+        """
+        effort = self.config.extra.get("reasoning_effort")
+        return str(effort) if effort else True
 
     def _apply_context_window(self, options: dict[str, Any]) -> None:
         """Ask Ollama for ``context_window`` tokens unless ``extra.num_ctx`` says otherwise.
@@ -105,13 +119,13 @@ class OllamaProvider(Provider):
 
         # Thinking mode (Ollama 0.20+)
         if self.supports_reasoning:
-            payload["think"] = True
+            payload["think"] = self._think_value()
 
         # Keep-alive
         payload["keep_alive"] = self._keep_alive
 
         # Extra options (skip known non-option keys)
-        _SKIP = FRAMEWORK_EXTRA_KEYS
+        _SKIP = _OLLAMA_SKIP_KEYS
         for k, v in self.config.extra.items():
             if k not in _SKIP:
                 payload["options"][k] = v
@@ -234,11 +248,11 @@ class OllamaProvider(Provider):
             payload["tools"] = _convert_tools(tools)
 
         if self.supports_reasoning:
-            payload["think"] = True
+            payload["think"] = self._think_value()
 
         payload["keep_alive"] = self._keep_alive
 
-        _SKIP = FRAMEWORK_EXTRA_KEYS
+        _SKIP = _OLLAMA_SKIP_KEYS
         for k, v in self.config.extra.items():
             if k not in _SKIP:
                 payload["options"][k] = v

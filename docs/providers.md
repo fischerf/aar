@@ -185,9 +185,10 @@ Enable reasoning extraction for models like `deepseek-r1`:
 ProviderConfig(name="ollama", model="deepseek-r1", extra={"supports_reasoning": True})
 ```
 
-Qwen3.8 also supports model-specific reasoning effort levels. Set `reasoning_effort` in
-`extra`; the Ollama adapter sends it as `options.reasoning_effort` on both regular and streaming
-`/api/chat` requests:
+Qwen3.8 and Qwen4 also support reasoning effort levels. Set `reasoning_effort` in `extra`;
+the Ollama adapter sends it as the `think` value (`"think": "medium"` instead of `true`) on both
+regular and streaming `/api/chat` requests. Ollama ignores an `options.reasoning_effort`. For
+Qwen4, Ollama maps `medium` to Qwen4's default level `high`:
 
 ```python
 ProviderConfig(

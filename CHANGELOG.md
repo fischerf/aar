@@ -145,6 +145,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeouts/exceptions before.
 
 ### Fixed
+- **Ollama reasoning effort had no effect** — `extra.reasoning_effort` was sent
+  as `options.reasoning_effort`, which Ollama drops ("invalid option
+  provided"). It is now sent as the `think` value (`"think": "low"`), the
+  only place Ollama reads it. Fixes the ACP reasoning-effort selector for
+  Qwen3.8 and makes it work for Qwen4.
 - **`bash` in `windows` sandbox mode really runs at Low integrity.** The
   helper's shell path used untyped ctypes calls whose failure was ignored, so
   `bash` kept the agent's own integrity level and could write to

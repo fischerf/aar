@@ -213,15 +213,13 @@ Both `complete()` and `stream()` produce the following relevant request shape:
 
 ```json
 {
-  "think": true,
-  "options": {
-    "reasoning_effort": "medium"
-  }
+  "think": "medium"
 }
 ```
 
-`think` controls Ollama's top-level thinking capability. Qwen3.8's model-specific
-`reasoning_effort` controls reasoning depth and accepts `xhigh`, `medium`, or `low`. Response
+`think` is `true` when no `reasoning_effort` is set, otherwise the effort level itself: Ollama
+reads the level only from `think` and drops `options.reasoning_effort` as an invalid option.
+Qwen3.8 and Qwen4 accept `xhigh`, `medium`, or `low` (Qwen4 maps `medium` to its `high`). Response
 thinking is normalized into `ReasoningBlock` instances or streaming `reasoning_delta` values, so
 the core loop and transports do not depend on Ollama's response format.
 
@@ -433,7 +431,7 @@ flowchart TD
     Client[ACP editor selector] --> SetOption[session/set_config_option]
     SetOption --> SessionConfig[Per-session AgentConfig copy]
     SessionConfig --> Provider[OllamaProvider]
-    Provider --> Request[api/chat options.reasoning_effort]
+    Provider --> Request[api/chat think = effort level]
     Request --> Events[ReasoningBlock or reasoning_delta]
     Events --> Client
 ```
