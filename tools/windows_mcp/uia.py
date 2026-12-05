@@ -11,6 +11,7 @@ import contextlib
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -375,6 +376,74 @@ def _shell_execute(target: str, args: str) -> tuple[int | None, int]:
     return pid, 0
 
 
+# Explorer's desktop view: ShellWindows.FindWindowSW(desktop) -> IShellBrowser ->
+# IShellView -> its background object -> IShellDispatch2.ShellExecute.
+_CLSID_SHELL_WINDOWS = "{9BA05972-F6A8-11CF-A442-00A0C90A8F39}"
+_SID_TOP_LEVEL_BROWSER = "{4C96BE40-915C-11CF-99D3-00AA004AE837}"
+
+
+def _shell_execute_by_explorer(target: str, args: str) -> bool:
+    """ShellExecute in Explorer's process instead of this one.
+
+    MCP clients run this server in a Windows job object that kills every
+    process of the job when the server stops (the MCP Python SDK sets
+    ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``): a program started from here would
+    close - with the user's unsaved work - when the conversation ends or the
+    agent restarts. Started by Explorer it belongs to the user's session like
+    one started from the Start menu. ``False`` when Explorer cannot be asked
+    (no shell running, COM refused); the caller then starts it itself.
+    Explorer shows its own message when the target does not exist, so only
+    targets known to exist come here.
+    """
+    try:
+        import pythoncom
+        import pywintypes
+        import win32com.client
+        from win32com.shell import shell, shellcon
+    except ImportError:
+        return False
+    try:
+        with contextlib.suppress(pythoncom.com_error):
+            pythoncom.CoInitialize()
+        windows = win32com.client.Dispatch(
+            pythoncom.CoCreateInstance(
+                pywintypes.IID(_CLSID_SHELL_WINDOWS),
+                None,
+                pythoncom.CLSCTX_LOCAL_SERVER,
+                pythoncom.IID_IDispatch,
+            )
+        )
+        desktop = windows.FindWindowSW(
+            shellcon.CSIDL_DESKTOP, None, shellcon.SWC_DESKTOP, 0, shellcon.SWFO_NEEDDISPATCH
+        )
+        provider = desktop._oleobj_.QueryInterface(pythoncom.IID_IServiceProvider)
+        browser = provider.QueryService(
+            pywintypes.IID(_SID_TOP_LEVEL_BROWSER), shell.IID_IShellBrowser
+        )
+        background = browser.QueryActiveShellView().GetItemObject(
+            shellcon.SVGIO_BACKGROUND, pythoncom.IID_IDispatch
+        )
+        win32com.client.Dispatch(background).Application.ShellExecute(target, args, "", "open", 1)
+        return True
+    except Exception:  # noqa: BLE001 - any COM failure: start it ourselves
+        return False
+
+
+# A web address or protocol link (https:, ms-settings:, mailto:), not a drive ("C:").
+_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]+:", re.IGNORECASE)
+_DRIVE = re.compile(r"^[a-z]:", re.IGNORECASE)
+
+
+def _shell_execute_detached(target: str, args: str) -> tuple[int | None, int]:
+    """Start *target*, which is known to exist (a file, a URL or protocol link,
+    a Start menu app), so that it outlives this server - see
+    :func:`_shell_execute_by_explorer`. Same result as :func:`_shell_execute`
+    (pid 0: Explorer does not tell)."""
+    if _shell_execute_by_explorer(target, args):
+        return 0, 0
+    return _shell_execute(target, args)
+
+
 def _app_path(exe: str) -> str | None:
     """Executable registered under ``App Paths`` (how Win+R finds excel.exe)."""
     import winreg
@@ -463,14 +532,19 @@ def _start(name_or_path: str, args: str, guard=None) -> tuple[str, int]:
     if target:
         if guard is not None:
             guard.program(target)  # a name like "edge" resolved to msedge.exe
-        pid, err = _shell_execute(target, args)
+        # A WindowsApps alias may point to a Store app that is not installed
+        # (only a direct start can tell); Store apps never run in our job anyway.
+        alias = "\\windowsapps\\" in target.lower()
+        pid, err = (_shell_execute if alias else _shell_execute_detached)(target, args)
         if pid is not None:
             return os.path.basename(target), pid
-        # e.g. a WindowsApps alias whose Store app is not installed
         failed = f"Windows could not start {target!r}: {_win_error(err)}"
 
     plain = name_or_path.strip().strip('"')
-    pid, err = _shell_execute(plain, args)
+    # Web addresses and protocol links exist by their scheme; for anything else
+    # only a direct ShellExecute can say whether it exists.
+    known = bool(_SCHEME.match(plain)) and not _DRIVE.match(plain)
+    pid, err = (_shell_execute_detached if known else _shell_execute)(plain, args)
     if pid is not None:
         return plain, pid
     if looks_like_path(plain):
@@ -478,7 +552,7 @@ def _start(name_or_path: str, args: str, guard=None) -> tuple[str, int]:
 
     app = pick_start_app(_start_apps(), plain)
     if app is not None:
-        pid, err = _shell_execute(f"shell:AppsFolder\\{app[1]}", args)
+        pid, err = _shell_execute_detached(f"shell:AppsFolder\\{app[1]}", args)
         if pid is not None:
             return app[0], pid
         failed = failed or f"Windows could not start {app[0]!r}: {_win_error(err)}"
