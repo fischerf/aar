@@ -20,7 +20,7 @@ if ! command -v aar &>/dev/null; then
   aar-agent is not yet published to PyPI, so the Zed launcher cannot
   install it for you.  Please install it from source first:
 
-      pip install --user "git+https://github.com/fischerf/aar.git@v0.4.0#egg=aar-agent[all]"
+      pip install --user "git+https://github.com/fischerf/aar.git@v0.5.0#egg=aar-agent[all]"
 
   or, for a local development checkout:
 

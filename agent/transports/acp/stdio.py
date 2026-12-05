@@ -12,10 +12,12 @@ import logging
 from collections.abc import Coroutine
 from typing import Any
 
+from agent import __version__
 from agent.core.agent import Agent as AarAgent
 from agent.core.config import AgentConfig, ProviderConfig
 from agent.core.events import (
     AssistantMessage,
+    CompactionEvent,
     ContextWindowEvent,
     Event,
     ProviderMeta,
@@ -25,6 +27,7 @@ from agent.core.events import (
     ToolResult,
     UserMessage,
 )
+from agent.core.multimodal import split_data_uri
 from agent.core.session import Session
 from agent.core.state import AgentState
 from agent.extensions.api import tool_result_notes
@@ -40,13 +43,16 @@ from .common import (
     _build_mode_state,
     _build_tool_result_content,
     _extract_locations,
-    _extract_text,
+    _prompt_content,
     _load_default_config,
     _map_stop_reason,
     _OLLAMA_REASONING_EFFORTS,
     _supports_reasoning_effort,
     _model_id_to_provider,
     _side_effects_to_tool_kind,
+    agent_text,
+    client_session_capability,
+    compaction_updates,
     format_command_reply,
 )
 
@@ -126,6 +132,14 @@ class AarAcpAgent:
         a peer that would reject it as method-not-found.
         """
         return bool(getattr(self._client_capabilities, "terminal", False))
+
+    def _compaction_updates(self, event: CompactionEvent) -> list[Any]:
+        """Updates that show a compaction, in the richest form the client accepts."""
+        return compaction_updates(
+            event,
+            compaction=client_session_capability(self._client_capabilities, "compaction"),
+            notices=client_session_capability(self._client_capabilities, "notices"),
+        )
 
     def _spawn(self, coro: Coroutine[Any, Any, Any], *, name: str = "") -> asyncio.Task:
         """Create a tracked fire-and-forget task.
@@ -247,10 +261,10 @@ class AarAcpAgent:
             agent_capabilities=AgentCapabilities(
                 load_session=True,
                 mcp_capabilities=McpCapabilities(http=True, sse=False),
-                prompt_capabilities=PromptCapabilities(embedded_context=True),
+                prompt_capabilities=PromptCapabilities(embedded_context=True, image=True),
                 session_capabilities=SessionCapabilities(**session_caps_kwargs),
             ),
-            agent_info=Implementation(name="aar", title="Aar Agent", version="0.4.0"),
+            agent_info=Implementation(name="aar", title="Aar Agent", version=__version__),
         )
 
     async def new_session(
@@ -335,8 +349,25 @@ class AarAcpAgent:
             # The Agent MUST replay the entire conversation via session/update
             # notifications before responding to session/load.
             if self._conn:
+                compaction = client_session_capability(self._client_capabilities, "compaction")
                 for event in session.events:
-                    if isinstance(event, UserMessage) and event.content:
+                    compaction_id = event.data.get("compaction_id")
+                    if isinstance(event, UserMessage) and compaction_id and compaction:
+                        # The summary that replaced earlier messages: a
+                        # compaction in the timeline, not something the user typed.
+                        for update in compaction_updates(
+                            CompactionEvent(
+                                compaction_id=compaction_id,
+                                status="completed",
+                                summary=event.content,
+                            ),
+                            compaction=True,
+                            notices=False,
+                        ):
+                            await self._conn.session_update(
+                                session_id=session_id, update=update, source=self._agent_name
+                            )
+                    elif isinstance(event, UserMessage) and event.content:
                         await self._conn.session_update(
                             session_id=session_id,
                             update=UserMessageChunk(
@@ -844,11 +875,12 @@ class AarAcpAgent:
         session_id: str,
         **kwargs: Any,
     ) -> Any:
-        from acp import PromptResponse, text_block, update_agent_message
+        from acp import PromptResponse
         from acp.schema import (
             AgentThoughtChunk,
             ContentToolCallContent,
             Cost,
+            ImageContentBlock,
             SessionInfoUpdate,
             TextContentBlock,
             ToolCallLocation,
@@ -858,7 +890,11 @@ class AarAcpAgent:
         )
 
         validate_session_id(session_id)
-        text = _extract_text(prompt)
+        # Images in the prompt go to the model (vision); text alone stays a str.
+        cfg_for_images = self._session_configs.get(session_id, self._config)
+        text, user_content, image_problems = _prompt_content(
+            prompt, max_image_bytes=cfg_for_images.tools.max_image_bytes
+        )
 
         message_id: str | None = kwargs.get("message_id")
         _resp_extra: dict[str, Any] = {}
@@ -927,17 +963,19 @@ class AarAcpAgent:
                 update_tasks.append(task)
 
         _tc_args: dict[str, dict[str, Any]] = {}
+        if image_problems:
+            _push(agent_text("Image not sent to the model: " + "; ".join(image_problems)))
 
         def on_event(event: Event) -> None:
             nonlocal streamed_chunks, title_sent, _ctx_window_size
 
             if isinstance(event, StreamChunk) and not event.finished and event.text:
                 streamed_chunks = True
-                _push(update_agent_message(text_block(event.text)))
+                _push(agent_text(event.text))
 
             elif isinstance(event, AssistantMessage) and event.content:
                 if not streamed_chunks:
-                    _push(update_agent_message(text_block(event.content)))
+                    _push(agent_text(event.content))
                 if not title_sent:
                     title_sent = True
                     _push(
@@ -1008,6 +1046,18 @@ class AarAcpAgent:
                             type="content", content=TextContentBlock(type="text", text=_note)
                         )
                     )
+                # Tool-returned images (e.g. an MCP screenshot) as ACP image blocks.
+                for _img in event.images:
+                    _parsed = split_data_uri(_img.image_url.url)
+                    if _parsed:
+                        _content.append(
+                            ContentToolCallContent(
+                                type="content",
+                                content=ImageContentBlock(
+                                    type="image", mime_type=_parsed[0], data=_parsed[1]
+                                ),
+                            )
+                        )
                 _push(
                     ToolCallProgress(
                         title=event.tool_name,
@@ -1018,6 +1068,25 @@ class AarAcpAgent:
                         session_update="tool_call_update",
                     )
                 )
+
+            elif isinstance(event, CompactionEvent):
+                for update in self._compaction_updates(event):
+                    _push(update)
+                if event.context_window > 0:
+                    _ctx_window_size = event.context_window
+                if event.status == "completed" and event.context_window > 0:
+                    # The context shrank: show it before the next model call.
+                    _push(
+                        UsageUpdate(
+                            cost=Cost(
+                                amount=round(getattr(session, "total_cost", 0.0), 6),
+                                currency="usd",
+                            ),
+                            size=event.context_window,
+                            used=event.tokens_after,
+                            session_update="usage_update",
+                        )
+                    )
 
             elif isinstance(event, ContextWindowEvent):
                 # Track the context window capacity so the UsageUpdate below
@@ -1047,12 +1116,21 @@ class AarAcpAgent:
 
         # Handle slash commands locally — no agent loop needed
         cmd = text.strip().split()[0].lower() if text.strip().startswith("/") else ""
+        if cmd == "/compact":
+            stop_reason = await self._compact_now(
+                session_id, session, text.strip()[len(cmd) :].strip(), on_event, _push
+            )
+            if update_tasks:
+                await asyncio.gather(*update_tasks, return_exceptions=True)
+            self._cancel_events.pop(session_id, None)
+            self._store.save(session)
+            return PromptResponse(stop_reason=stop_reason, **_resp_extra)
         if cmd in ("/status", "/tools", "/policy", "/model"):
             cmd_args = (
                 text.strip().split(maxsplit=1)[1] if len(text.strip().split(maxsplit=1)) > 1 else ""
             )
             reply = self._handle_slash_command(cmd, session_id, session, args=cmd_args)
-            _push(update_agent_message(text_block(reply)))
+            _push(agent_text(reply))
             if update_tasks:
                 await asyncio.gather(*update_tasks, return_exceptions=True)
             self._cancel_events.pop(session_id, None)
@@ -1076,7 +1154,7 @@ class AarAcpAgent:
                     except Exception as exc:
                         logger.error("ACP: extension command %r error: %s", cmd_name, exc)
                         reply = f"Extension command error: {exc}"
-                    _push(update_agent_message(text_block(reply)))
+                    _push(agent_text(reply))
                     if update_tasks:
                         await asyncio.gather(*update_tasks, return_exceptions=True)
                     self._cancel_events.pop(session_id, None)
@@ -1106,7 +1184,9 @@ class AarAcpAgent:
         aar_agent = self._make_aar_agent(session_id=session_id, approval_callback=_approval_cb)
         aar_agent.on_event(on_event)
 
-        run_task = asyncio.create_task(aar_agent.run(text, session, cancel_event=cancel_event))
+        run_task = asyncio.create_task(
+            aar_agent.run(user_content, session, cancel_event=cancel_event)
+        )
         self._run_tasks[session_id] = run_task
 
         try:
@@ -1302,6 +1382,43 @@ class AarAcpAgent:
             registry=registry,
         )
 
+    async def _compact_now(
+        self,
+        session_id: str,
+        session: Session,
+        instructions: str,
+        on_event: Any,
+        push: Any,
+    ) -> str:
+        """Run ``/compact``: summarize the earlier messages of *session* now.
+
+        Progress and result reach the client through ``on_event`` (as
+        ``compaction_update``, a notice or text, see ``compaction_updates``).
+        Runs as the session's prompt task, so ``session/cancel`` stops it.
+        Returns the ACP stop reason.
+        """
+        compact_agent = self._make_aar_agent(session_id=session_id)
+        compact_agent.on_event(on_event)
+        task = asyncio.create_task(compact_agent.compact(session, instructions))
+        self._run_tasks[session_id] = task
+        try:
+            if await task is None:
+                push(
+                    agent_text(
+                        "Nothing to compact yet: the conversation still fits in the "
+                        "recent part that is kept as it is."
+                    )
+                )
+        except asyncio.CancelledError:
+            logger.info("ACP: /compact cancelled for session %s", session_id)
+            return "cancelled"
+        except Exception as exc:
+            # The failed CompactionEvent has already told the client.
+            logger.warning("ACP: /compact failed for session %s: %s", session_id, exc)
+        finally:
+            self._run_tasks.pop(session_id, None)
+        return "end_turn"
+
     def _handle_slash_command(
         self,
         cmd: str,
@@ -1381,23 +1498,20 @@ class AarAcpAgent:
             try:
                 from agent.tools.builtin.filesystem import register_filesystem_tools
                 from agent.tools.builtin.search import register_search_tools
-                from agent.tools.builtin.shell import register_shell_tools
+                from agent.tools.builtin.shell import register_configured_shell_tools
                 from agent.tools.registry import ToolRegistry as TR
 
                 tmp_reg = TR()
                 enabled = set(cfg.tools.enabled_builtins)
                 if enabled & {"read_file", "write_file", "edit_file", "list_directory"}:
                     register_filesystem_tools(tmp_reg)
-                if "bash" in enabled:
-                    register_shell_tools(
-                        tmp_reg,
-                        default_timeout=cfg.tools.bash_default_timeout,
-                        hard_cap=cfg.tools.command_timeout,
-                    )
+                shell_registered = register_configured_shell_tools(
+                    tmp_reg, cfg.tools, cfg.safety.sandbox.mode
+                )
                 if enabled & {"grep", "find_files"}:
                     register_search_tools(tmp_reg)
                 for name in list(tmp_reg.names()):
-                    if name not in enabled:
+                    if name not in enabled and name not in shell_registered:
                         tmp_reg.unregister(name)
                 # Merge — skip any built-in whose name already exists in MCP registry
                 for t in tmp_reg.list_tools():
@@ -1458,9 +1572,12 @@ class AarAcpAgent:
         """
         from agent.tools.registry import ToolRegistry as TR
 
-        registry = self._session_registries.get(session_id)
-        if registry is None:
-            registry = TR()
+        # Loading or resuming a session again (A -> B -> A) must not stack a
+        # second bridge on the old registry: the tools would register twice
+        # (``windows__click`` next to ``click``) and the third time fail, while
+        # the old bridge's server processes keep running.
+        await self._teardown_mcp(session_id)
+        registry = TR()
 
         if self._conn is not None and self._client_supports_terminal():
             from agent.tools.builtin.acp_terminal import register_acp_terminal_tool
@@ -1481,7 +1598,9 @@ class AarAcpAgent:
             if not configs:
                 return
 
-            bridge = MCPBridge(configs)
+            # One broken server (e.g. a user-added one) must not take the
+            # others down: skip it and tell the user which one failed.
+            bridge = MCPBridge(configs, skip_failed=True)
             await bridge.__aenter__()
             count = await bridge.register_all(registry)
             self._mcp_bridges[session_id] = bridge
@@ -1489,26 +1608,32 @@ class AarAcpAgent:
             logger.info(
                 "ACP: registered %d MCP tool(s) from %d server(s) for session %s",
                 count,
-                len(configs),
+                len(configs) - len({name for name, _ in bridge.failures}),
                 session_id,
             )
+            if bridge.failures:
+                self._notify_mcp_failure(
+                    session_id,
+                    "; ".join(
+                        f"MCP server '{name}' unavailable ({why})" for name, why in bridge.failures
+                    ),
+                )
         except Exception as exc:
             logger.error("ACP: MCP setup failed for session %s: %s", session_id, exc, exc_info=True)
-            self._notify_mcp_failure(session_id, exc)
+            self._notify_mcp_failure(session_id, f"MCP setup failed for this session: {exc}")
 
-    def _notify_mcp_failure(self, session_id: str, exc: BaseException) -> None:
+    def _notify_mcp_failure(self, session_id: str, msg: str) -> None:
         """Push a visible error to the client so the user sees MCP setup failed."""
         if self._conn is None:
             return
         try:
-            from acp import text_block, update_agent_message
+            update = agent_text(msg)
         except ImportError:
             return
-        msg = f"MCP setup failed for this session: {exc}"
         self._spawn(
             self._conn.session_update(
                 session_id=session_id,
-                update=update_agent_message(text_block(msg)),
+                update=update,
                 source=self._agent_name,
             ),
             name=f"mcp-failure-{session_id}",

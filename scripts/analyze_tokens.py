@@ -261,7 +261,7 @@ def print_report(
 
     print()
     print("=" * W)
-    print(f"  AAR TOKEN BREAKDOWN ANALYSIS")
+    print("  AAR TOKEN BREAKDOWN ANALYSIS")
     print("=" * W)
     print(f"  Session : {meta.get('session_id', '?')}")
     print(f"  Model   : {model}")
@@ -330,11 +330,10 @@ def print_report(
     print(section(f"Step 1 context composition  (actual input = {s1['inp']:,} tokens)"))
     components = [
         ("System prompt", sys_est, "re-sent every step" + (" (estimated)" if not exact else "")),
-        ("Tool schemas", tools_est, f"re-sent every step" + (" (estimated)" if not exact else "")),
+        ("Tool schemas", tools_est, "re-sent every step" + (" (estimated)" if not exact else "")),
         ("User message (plan text)", user_msg_est, "static per session"),
         ("Framing / JSON overhead", s1["inp"] - sys_est - tools_est - user_msg_est, ""),
     ]
-    cw_labels = [24, 7, 26, 10]
     for label, tokens, note in components:
         b = bar(tokens / s1["inp"] if s1["inp"] else 0, width=20)
         print(f"│  {label:<28} {tokens:>6,} tok  {b}  {pct(tokens, s1['inp'])}  {note}")

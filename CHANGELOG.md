@@ -9,7 +9,104 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.5.0] - 2026-12-05
+
 ### Added
+- **Context compaction for ACP editors and `/compact`** — `/compact [focus]`
+  in Zed (and other ACP editors), `chat`, `tui` and `tui --fixed` replaces the
+  earlier messages of a long thread with a model-written summary and keeps the
+  latest messages, so the session can go on without hitting the context
+  window. Automatic compaction (`context_strategy: "summarize"` +
+  `compaction.enabled`) now reports itself too: a typed `CompactionEvent`
+  (`in_progress` → `completed` / `failed` / `cancelled`). ACP clients that
+  advertise `session.compaction` get `compaction_update` (also when a session
+  is loaded), clients with `session.notices` a `notice`, others a line of text;
+  a `usage_update` follows with the smaller context. See
+  [docs/acp.md](docs/acp.md#context-compaction) and
+  [docs/configuration.md](docs/configuration.md#context-compaction).
+- **`/effort` in `chat`, `tui` and `tui --fixed`** — shows the active model's
+  reasoning-effort levels and switches between them for the session
+  (`/effort xhigh`, `/effort off`, `/effort default`). Levels are per model:
+  Ollama reports them itself (Qwen4 `off…max`, Qwen3.8 `off, low, medium,
+  xhigh`, Gemma 4 `off, on`), other providers use `extra.reasoning_levels`.
+  `"off"`/`"on"` as `reasoning_effort` now switch Ollama thinking off or on.
+  See [docs/providers.md](docs/providers.md#reasoning-effort-effort).
+- **Windows desktop MCP server** (`tools/windows_mcp/`, config
+  `tools/mcp_windows.json`) — lets the agent operate ordinary Windows
+  programs through the UI Automation accessibility tree: `list_windows`,
+  `focus_window`, `launch_app`, `close_window`, `get_ui_tree`,
+  `click_element`, `set_text`, `send_keys`, `read_text`, `screenshot`.
+  Controls are addressed by short ids from the latest `get_ui_tree`
+  (`e12`) or by selectors (`name=Save`, `type=Button;name=OK`).
+  `launch_app` finds programs on `PATH`, in the registry's App Paths and in
+  the Start menu (Store apps). Keys and clicks are only sent once the target
+  window is really in the foreground. New optional extra
+  `aar-agent[windows]` (`uiautomation`, Windows only; also part of `all`).
+  See [docs/mcp.md](docs/mcp.md#bundled-server-windows-desktop-automation).
+- **Windows desktop MCP server: gate for the host** — with `WINDOWS_MCP_GATE`
+  pointing to a JSON file, the host can switch the server off and keep it away
+  from programs (e.g. the user's own browser) while it runs; the file is read
+  before every tool call and anything unreadable means "off". See
+  [docs/mcp.md](docs/mcp.md#letting-the-host-switch-it-off-gate).
+- **Windows desktop MCP server: `paint_draw` and `color_map`** — `paint_draw`
+  draws a whole picture in Paint from a list of shapes (rectangle, oval,
+  circle, triangle, line, brush, fill; colours as hex, `rgb()` or names in
+  English, German and Chinese) with Paint's own tools, found by
+  language-neutral automation ids; it starts Paint if needed, keeps strokes
+  away from the canvas's resize handles and undoes a stroke that resized the
+  canvas. `color_map` describes a window or element as a grid of colour
+  letters with a legend, so models without vision can check a drawing;
+  `paint_draw` returns it, no screenshot needed. `screenshot` takes an
+  `element` (e.g. the canvas). See [docs/mcp.md](docs/mcp.md#tools).
+- **Windows desktop MCP server: offer server** — `python -m windows_mcp.offer`
+  has a single read-only tool, `request_desktop_control`, for hosts that attach
+  the real server only after the user switched it on (saves about 4000 tokens
+  per request). See
+  [docs/mcp.md](docs/mcp.md#letting-the-host-switch-it-off-gate).
+- **Images from MCP tools reach vision models** — `ImageContent` (and
+  `image/*` blob resources) in an MCP result are passed on as images instead
+  of only the `[image: image/png]` placeholder, e.g. the Windows
+  `screenshot`. Anthropic gets them inside the `tool_result`, Gemini 3+ inside
+  the `functionResponse` (older Gemini models as `inlineData` parts after
+  it), OpenAI / generic / Ollama
+  as a user message right after the tool messages. Models without
+  `supports_vision` get the placeholder plus a "not shown" note. New
+  `tools.keep_recent_images` (default 3; older images shrink to their
+  placeholder in context and saved session) and `tools.max_image_bytes`
+  (default 3 750 000; larger images are dropped with a note). Over ACP the
+  image appears on the tool-call card. Own tools can return
+  `agent.tools.schema.ToolOutput(text, images)`. Gemini now also receives
+  `@file` image attachments, which it silently dropped before.
+  See [docs/mcp.md](docs/mcp.md#images).
+- **MCP tool annotations drive approvals** — a tool whose server declares
+  `readOnlyHint: false` (or `destructiveHint: true` without
+  `readOnlyHint: true`) now carries `SideEffect.EXECUTE` in addition to
+  `EXTERNAL`, so review mode asks before running it and read-only mode blocks
+  it. Read-only and unannotated MCP tools behave as before.
+- **`powershell` built-in tool** — runs commands natively on Windows, no WSL
+  needed (`agent/tools/builtin/powershell.py`). `pwsh` if installed, else
+  Windows PowerShell 5.1; `-NoProfile -NonInteractive -ExecutionPolicy Bypass`
+  (process scope), script on UTF-8 stdin with UTF-8 console output so umlauts
+  survive, `CREATE_NO_WINDOW`, process-tree kill on timeout, same output
+  format and truncation as `bash`. Its description tells the model to write
+  PowerShell, not bash. Same safety as `bash`: approval in review mode (ACP
+  tool kind `execute`), denied in `read_only`, `denied_commands` /
+  `denied_command_patterns`, forced approval under `allowed_paths` in `local`
+  mode, plus a new PowerShell-only regex deny-list
+  `safety.denied_powershell_patterns` (recursive deletes of drive roots /
+  system folders / user profiles, registry hive deletes, machine-wide
+  `Set-ExecutionPolicy`, `Format-Volume`, `Clear-Disk`, `Stop-Computer`,
+  `irm … | iex`, `-EncodedCommand`, …). Registered under the `local` and
+  `windows` sandbox modes only (new `Sandbox.execute_program`); never under
+  `wsl` / `linux`. Configure via `tools.powershell.executable` (`"auto"`) and
+  `tools.powershell.fallback_for_bash`. A fresh config on a Windows PC without
+  bash (`aar init`) enables `powershell` instead of `bash`; an existing config
+  that enables `bash` there gets `powershell` in its place. Everywhere bash
+  works (Linux, macOS, Windows with WSL) nothing changes. In `windows` mode
+  the PowerShell process really runs at Low integrity (typed ctypes calls in
+  the helper's new `--exec` path; it fails closed if lowering fails).
 - **Skills are auto-readable** — discovered skills (under `~/.aar/skills/`,
   `.agent/skills/`, or `skills_dirs`) now work even when `allowed_paths`
   restricts file tools to the workspace. The agent adds each skill's directory
@@ -33,12 +130,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ACP HTTP keeps one `Agent` per session** — extensions (hooks, tools,
   prompt additions, panels) now load once per `session_id` and keep their
   state across runs instead of being rebuilt and discarded on every run.
+- **Sub-agents (`spawn_agent`)** — off by default. With `subagents.enabled`
+  and profiles under `subagents.agents`, the model can run a nested agent as
+  one tool call and gets its final message back. The model only picks a
+  profile and writes the task; tools (intersected with the parent's),
+  provider, system prompt, step budget and timeout come from config, and the
+  child inherits the parent's `safety` block and approver. `max_depth` limits
+  nesting, `max_concurrent` caps how many run at once across the process
+  (extra spawns wait, a `queued` `SubAgentEvent`). New
+  `ToolSpec.policy_confined` exempts such a tool from the forced approval for
+  unverifiable shell commands under `allowed_paths`. See
+  [docs/configuration.md](docs/configuration.md#sub-agents-spawn_agent) and
+  [docs/safety.md](docs/safety.md#sub-agents).
+- **Per-tool timeouts, extension tool allowlist, prompt override** —
+  `ToolSpec.timeout_s` (`@api.tool(..., timeout_s=900)`) overrides
+  `tools.command_timeout` for one slow tool (an image render, a sub-agent).
+  `command_timeout` now guards every tool call, and `0` really disables it
+  (it used to cancel the handler at once). `tools.enabled_extension_tools`
+  keeps only the named extension tools; `system_prompt_override` replaces the
+  assembled system prompt. See
+  [docs/configuration.md](docs/configuration.md#replacing-the-assembled-prompt).
+- **ACP reasoning-effort selector** — Ollama profiles that set
+  `reasoning_effort`, and every `qwen3.8` profile, offer a per-session
+  *Reasoning effort* option (`xhigh`, `medium`, `low`) in the standard
+  `thought_level` category. It applies to the next prompt and leaves the
+  config file alone. See
+  [docs/acp.md](docs/acp.md#what-the-editor-writes-back).
+- **Images in ACP prompts reach the model** — the stdio agent advertises
+  `image` prompt capability and passes pasted images to the model (images
+  first, then the text) instead of an `[image]` placeholder; images above
+  `tools.max_image_bytes` or of another type are left out with a note.
+- **MCP server instructions in the system prompt** — a server's
+  `instructions` from its `initialize` result are added as a tool guideline
+  (`MCP server 'name': …`, at most 2000 characters), so small models learn
+  what the server is for. See [docs/mcp.md](docs/mcp.md).
+- **The model knows today's date** — the system prompt carries
+  `Current date: YYYY-MM-DD`.
+- **Rules from an embedding app** — `AAR_EXTRA_RULES` (paths separated by
+  `os.pathsep`) adds rules files between the global and the project rules;
+  `AAR_NO_GLOBAL_RULES=1` leaves out `~/.aar/rules.md` and `rules.d/`, for
+  front-ends that bring their own rules. Both show up in `aar prompt --layers`.
+- **Switching extensions off** — `disabled_extensions` in the config, or
+  `AAR_DISABLED_EXTENSIONS=a,b` for one process, skips installed extensions in
+  every tier without uninstalling them (case-insensitive, `-` equals `_`); a
+  disabled project extension never prompts for trust. See
+  [docs/extensions.md](docs/extensions.md#switching-extensions-off).
+- **Ollama context size from `context_window`** — a profile's
+  `context_window` is sent as `num_ctx` unless `extra.num_ctx` is set, so
+  Ollama no longer cuts long prompts at its small default context; new
+  `aar acp --context-window N`.
+- **Windows desktop MCP server: mouse input and web pages** — `click_at` and
+  `drag` send real mouse input at positions given as fractions of an element
+  or window (canvas, map, slider); `set_text` takes `press_enter` (address
+  bar, search box); `read_text` on a browser window returns the page text in
+  reading order, paged with `offset`. Window titles match without invisible
+  characters or dash variants. See [docs/mcp.md](docs/mcp.md#tools).
+- **WSL sandbox: `bubblewrap`, `socat` and host package downloads** — the
+  bundled distro profiles and `aar sandbox setup` always install `bubblewrap`
+  and `socat` for nested sandbox runtimes; setup now fails when packages
+  cannot be installed instead of leaving a half-provisioned distro, and
+  `aar sandbox status` shows both. `host_package_download: true` downloads the
+  signed Alpine packages on Windows and installs them from a `/mnt/<drive>`
+  cache, for networks that block WSL egress. `setup --force` removes a stale
+  install folder. See [docs/safety.md](docs/safety.md#wsl--dedicated-wsl2-distro).
+- **Web chat sample** (`tools/webchat/`) — a single-file HTML client for
+  `aar serve` with SSE streaming, reasoning/tool rendering and a raw event
+  panel.
+- **Claude 5 sample profiles** — `config/samples/config.json` has
+  `claude-opus-5`, `claude-sonnet-5` and `claude-fable-5-1` with adaptive
+  thinking, prompt caching and `output_config.effort`.
 
 ### Changed
+- **`agent-client-protocol` 1.x supported** — the ACP extra now allows
+  `>=0.10.0,<2.0` (tested with 0.10.0 and 1.1.0), and `requirements.txt` pins
+  1.1.0. Compaction updates and notices need 1.0 or newer; older SDKs fall back
+  to text.
 - **Dependency baseline refreshed** — the reproducible requirements set now uses the
-  latest compatible stable releases, including `agent-client-protocol` 0.12.1 and
-  MCP 1.30.0. ACP remains compatible with 0.10.x but is capped below the breaking
-  1.0 line; MCP remains capped below 2.0. The Hatchling build backend is now 1.32.4.
+  latest compatible stable releases, including MCP 1.30.0 (capped below 2.0). The
+  Hatchling build backend is now 1.32.4.
 - **Extension panels moved to a left sidebar** in the fixed TUI (`#left-col`),
   visible by default so progress can be followed while the agent works, and no
   longer sharing the thinking panel's column. `z` (or a click on the panel
@@ -74,8 +243,179 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UIPanel.describe(node, ctx)` (read-only detail text; `run_ui_describe`).
 - Hiding the thinking panel (`ctrl+k`) no longer collapses `#right-col` while
   an extension panel is still visible in it.
+- **`acp_terminal` and the pivot guardrail know about `powershell`.** The
+  tool's prompt guidelines name the shell tools actually registered ("prefer
+  acp_terminal over bash", "… over powershell", "… over bash and powershell")
+  with the right reason for each, instead of always talking about bash and
+  WSL. The guardrail that nudges the model toward `acp_terminal` counts
+  `powershell` failures like `bash` failures (shared counter, hint worded for
+  the tool that failed), recognises `is not recognized as`,
+  `CommandNotFoundException` and `Cannot find path`, and now also counts a
+  shell result that failed with a non-zero `Exit code: N` — the shell tools
+  never set `is_error` for a failed command, so the hint could only fire on
+  timeouts/exceptions before.
+- **Security: `aar serve` and `aar acp --http` require a token.** Every route
+  but `/health` needs `Authorization: Bearer …` (generated and printed at
+  start, or `--token` / `$AAR_HTTP_TOKEN`; `--no-auth` on loopback only);
+  no CORS headers unless `--cors-origin` names an origin; tool calls that
+  need approval are denied (`--approval auto` to allow); a `/chat` request's
+  `safety` override can only tighten the policy (`--allow-safety-override`);
+  public binds need an explicit token. **Existing HTTP clients must send the
+  token.** New `serve` extra. See
+  [docs/web-api.md](docs/web-api.md#security-model).
+- **Tool calls that write or execute run in order** — a batch runs
+  concurrently only when every call is read-only or network-only, so
+  `write_file` followed by a `bash` that reads the file no longer races.
+- **`--provider` takes a profile name** — a key from `providers` selects that
+  whole profile (model, `base_url`, `extra`). A provider type other than the
+  default profile's starts from fresh defaults instead of inheriting, e.g.,
+  Ollama's address and `num_ctx`.
+- **`null` for an optional argument means "not given"** — small models often
+  send `"x": null` for arguments they mean to omit; the key is dropped and the
+  default applies instead of costing a turn on a validation error.
+- **Stricter tool argument validation** — a tool schema without an explicit
+  `additionalProperties` now rejects undeclared arguments, and a missing
+  `jsonschema` package is logged once instead of silently skipping
+  validation.
+- **Auto-approve patterns name the argument** — `"tool:arg:glob"` (e.g.
+  `bash:command:git *`) matches only that argument with `fnmatch`. The old
+  `tool:value` form matched any string argument (a `path` that looked like
+  `git *` was approved); it is translated for known tools with a deprecation
+  warning and skipped for others.
+- **Provider errors share one taxonomy** — all providers raise
+  `ProviderError` subclasses (`RateLimited`, `Transient`, `AuthFailure`,
+  `InvalidRequest`), so retries behave the same everywhere.
+- **MCP tools whose name is already taken are prefixed** — over ACP, a
+  second server's `click` or `screenshot` is registered as
+  `<server>__<name>` instead of failing. See
+  [docs/mcp.md](docs/mcp.md#avoid-name-collisions-across-servers).
+- **MCP extra requires `mcp>=1.28.1`** — without a floor, resolvers could
+  pick ancient releases inside the range of known advisories. A broken
+  dependency of an installed `mcp` is now reported as such instead of "install
+  `aar-agent[mcp]`".
+- `aar acp --http` prints which stdio features it lacks; see
+  [docs/acp.md](docs/acp.md#limitations-vs-stdio). `aar extensions inspect`
+  lists an extension's UI panels and their actions.
 
 ### Fixed
+- **Security: symlinks no longer escape `allowed_paths`.** Absolute paths
+  were checked lexically only, so a symlink inside the workspace (from a
+  cloned repo, an earlier `ln -s` or an MCP tool) reached files outside it or
+  in `denied_paths`. A path containing a symlink is now checked again at its
+  real target; deny wins.
+- **Security: every path argument is checked.** `allowed_paths` /
+  `denied_paths` apply to any `READ`/`WRITE` tool (extension tools included),
+  following the input schema: arguments named `path`, `*_path`, `paths`,
+  `*_paths`, `directory`, `cwd`, … or annotated `"format": "path"` (also on
+  array items); each list element is checked. See
+  [docs/safety.md](docs/safety.md#which-arguments-are-path-checked).
+- **Security: shell deny-list bypasses closed.** `denied_commands` is matched
+  on tokens of every simple command (split on `;`, `&&`, `||`, `|`, `&`,
+  newlines), with wrappers such as `sudo`/`env`/`xargs` stripped, `sh -c '…'`
+  expanded and `rm` flags normalised; `echo "do not shutdown"` no longer
+  matches. Pipe-to-shell shapes moved to the new regex list
+  `denied_command_patterns`. See
+  [docs/safety.md](docs/safety.md#command-deny-list).
+- **Security: API keys no longer reach the model's shell.**
+  `safety.sandbox.env_denylist_patterns` (default `*_API_KEY`, `*_TOKEN`,
+  `*SECRET*`, `*PASSWORD*`, `AWS_*`, `GOOGLE_APPLICATION_CREDENTIALS`) strips
+  them in every sandbox mode, and `local` mode now uses the restricted
+  environment by default. Stdio MCP servers no longer inherit aar's provider
+  keys either (pass one through the server's own `env`). See
+  [docs/safety.md](docs/safety.md#environment-variables-in-the-sandbox).
+- **Security: project extensions need trust.** `.agent/extensions/*.py` from a
+  cloned repo ran unasked. `aar chat` / `aar tui` now ask once (yes / always /
+  no; "always" stores a hash of the extension tree in
+  `~/.aar/trusted_projects.json`), other transports skip them;
+  `--trust-project-extensions`, `AAR_TRUST_PROJECT_EXTENSIONS=1` or
+  `trust_project_extensions` opt in. Project extensions can no longer shadow
+  installed ones. See
+  [docs/extensions.md](docs/extensions.md#project-extension-trust).
+- **Security: sandbox hardening.** WSL distro profiles carry a
+  `rootfs_sha256` that `aar sandbox setup` verifies before import (unset:
+  warning); the WSL sandbox refuses environment variable names that are not
+  identifiers (shell injection through `KEY=value`); each Windows sandbox
+  uses its own integrity helper file, so closing one no longer deletes the
+  helper of another.
+- **Shell timeouts no longer hang.** Killing a timed-out command now kills its
+  whole process tree (process group on POSIX, job object first on Windows)
+  and the final read is bounded, so a child holding the pipe open cannot
+  block the agent. The model's `bash(timeout=…)` is capped at
+  `tools.command_timeout` (3600 s when that is `0`).
+- **Reloading a session over ACP replaces its MCP bridge.** Loading or
+  resuming sessions back and forth stacked bridges: tools registered twice,
+  failed the third time, and old server processes kept running.
+- **One broken MCP server no longer drops all MCP tools over ACP.** A server
+  that cannot start or list its tools is skipped and named in an error
+  message; the others keep working.
+- **Gemini tool use** — thought signatures are kept on function calls and
+  sent back (Gemini 3 rejects multi-step tool use without them); tool schemas
+  go out as `parametersJsonSchema`, so MCP schemas with `$schema` / `$defs`
+  are accepted; HTTP errors are typed (rate limit, auth, transient) and carry
+  the body and request id. `GEMINI_API_KEY` is read for `--provider gemini`,
+  and unknown provider types no longer pick up `ANTHROPIC_API_KEY`.
+- **Ollama: answers cut off at `max_tokens` are recovered when streaming.**
+  The streaming path dropped `done_reason`, so a reply that hit the limit
+  (e.g. while thinking) ended the run silently instead of triggering the
+  max-tokens recovery.
+- **Ollama: Mistral tool calls written as text run.** Ministral / Mistral
+  Small sometimes write `name[ARGS]{…}` without the `[TOOL_CALLS]` token;
+  an answer consisting only of such calls to offered tools is now executed.
+- **The loop continues when the model stops mid-reasoning** — a turn that
+  ends with reasoning but no answer and no tool call gets a "continue"
+  follow-up (premature-end guardrail) instead of ending the run. See
+  [docs/agent_loop.md](docs/agent_loop.md#4-premature-end-turn-recovery).
+- **Streams that end without a final frame** (Anthropic, OpenAI, generic,
+  Ollama) still deliver their accumulated tool calls; Ollama and Gemini
+  tool-call ids are unique across turns.
+- **Blocked tool calls keep the message order** — when a hook or policy
+  blocked some calls of a batch, results could precede their `tool_use`,
+  which providers reject.
+- **`/model` switches apply everywhere** — token budget, cost and the
+  `max_tokens` cap now follow the new provider.
+- **Sessions are saved atomically** (temp file + replace), a corrupt line no
+  longer stops loading, and sessions saved by older versions no longer crash
+  the guardrails.
+- **Web API (`aar serve`)** — concurrent requests without a session id no
+  longer share one session, a client disconnect cancels the run, and
+  malformed JSON returns 400 instead of 500.
+- **`aar init` from a pip install** writes `~/.aar/rules.md` and
+  `config.example.json` again (the templates were missing from the wheel) and
+  says so when a template is missing.
+- **Redirected output on Windows** — `aar run … > log` no longer crashes with
+  `UnicodeEncodeError` on a cp1252 pipe.
+- Smaller fixes: the `companion_status` tool crashed when called; the fixed
+  TUI's git probe ran at half rate; `aar install` reported success whenever
+  any installed package had extension entry points; repeated
+  `configure_logging(log_file=…)` duplicated lines; Anthropic prompt caching
+  modified the caller's tool list.
+- **Programs started by the Windows desktop server stay open.** The MCP SDK
+  runs stdio servers in a job object that kills all children when the server
+  stops, so a program opened with `launch_app` (and its unsaved work) closed
+  with the conversation. `launch_app` now starts programs through Explorer.
+- **Ollama reasoning effort had no effect** — `extra.reasoning_effort` was sent
+  as `options.reasoning_effort`, which Ollama drops ("invalid option
+  provided"). It is now sent as the `think` value (`"think": "low"`), the
+  only place Ollama reads it. Fixes the ACP reasoning-effort selector for
+  Qwen3.8 and makes it work for Qwen4.
+- **`bash` in `windows` sandbox mode really runs at Low integrity.** The
+  helper's shell path used untyped ctypes calls whose failure was ignored, so
+  `bash` kept the agent's own integrity level and could write to
+  `%USERPROFILE%` (verified in Windows Sandbox: S-1-16-12288, write
+  succeeded). It now uses the same typed lowering as `powershell` and fails
+  closed: if lowering fails the command is not run (exit code 1,
+  `aar sandbox: could not lower the integrity level`) instead of running
+  unprotected.
+- **`tests/test_safety.py::TestLinuxSandbox` no longer breaks the test run.**
+  One test called the Landlock `preexec_fn` in the pytest process itself,
+  restricting pytest to read-only, so every later test failed to create its
+  temp dir (a full run on Linux showed hundreds of errors). The closure now
+  runs where the sandbox runs it, in a child via `preexec_fn`. The fallback
+  test hidden behind it asserted the wrong log wording and is fixed too.
+- **Failed MCP tool calls are reported as failures.** A result the server
+  marked `isError` used to come back as ordinary output; the bridge now
+  raises `MCPToolError` with the server's message, so the call shows up as a
+  tool error (`is_error=True`) in the TUIs, over ACP and to the model.
 - ACP HTTP `GET /runs/{run_id}/events` returned 404 for every run — the
   generic `GET /runs/{run_id}` branch matched first and rejected the path.
 - **Provider refusals are no longer mistaken for the model giving up.** A
@@ -97,8 +437,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pricing entries added for Claude Opus 5, Sonnet 5, Fable 5 and 5.1. Opus 4.7
   and 4.8 had no entry and fell through to the `claude-opus-4` prefix, which
   over-reported their cost threefold.
-
-### Fixed
 
 ---
 
@@ -356,6 +694,7 @@ Internal release.
 
 ---
 
+[0.5.0]: https://github.com/fischerf/aar/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/fischerf/aar/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/fischerf/aar/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/fischerf/aar/compare/v0.3.0...v0.3.1

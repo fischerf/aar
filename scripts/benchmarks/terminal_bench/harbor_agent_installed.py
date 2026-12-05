@@ -68,8 +68,12 @@ class AarInstalledAgent(BaseInstalledAgent):
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(
                 [
-                    "pip", "wheel", "--no-deps", "--quiet",
-                    "-w", tmp,
+                    "pip",
+                    "wheel",
+                    "--no-deps",
+                    "--quiet",
+                    "-w",
+                    tmp,
                     str(_REPO_ROOT),
                 ],
                 check=True,
@@ -119,9 +123,7 @@ class AarInstalledAgent(BaseInstalledAgent):
         # itself, not the Windows host.  Read OLLAMA_BASE_URL from the host env and
         # embed it in the config so aar uses the correct address inside the container.
         if provider_name == "ollama":
-            provider_cfg["base_url"] = os.environ.get(
-                "OLLAMA_BASE_URL", "http://localhost:11434"
-            )
+            provider_cfg["base_url"] = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
 
         config = {
             "provider": provider_cfg,

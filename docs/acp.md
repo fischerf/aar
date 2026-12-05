@@ -18,7 +18,7 @@ On connection, Aar reports the following capabilities to the editor:
 | `session.list` | supported | Editor can show Aar session history in its sidebar |
 | `session.close` | supported | Editor notifies Aar when a session tab is closed |
 | `session.set_mode` | supported | Editor can switch between `auto` / `review` / `read-only` modes |
-| `session.set_config_option` | supported | Editor can change the model, mode, and Qwen3.8 reasoning effort at runtime |
+| `session.set_config_option` | supported | Editor can change the model, mode, and Ollama reasoning effort at runtime |
 | `prompt.embedded_context` | `true` | `@`-mentions embed file contents that Aar reads |
 | `mcp_capabilities.http` | `true` | Editor forwards HTTP MCP servers to Aar |
 | `mcp_capabilities.sse` | `false` | SSE transport not supported (servers skipped with warning) |
@@ -32,6 +32,8 @@ features accordingly:
 |-------------------|---------------------|
 | `terminal` | Aar registers the [`acp_terminal` tool](#acp-terminal-tool) so the agent can run shell commands through the editor's terminal pane instead of a local subprocess |
 | `fs.read_text_file` / `fs.write_text_file` | Aar routes file reads/writes through the editor (transparent to the agent) |
+| `session.compaction` | Compactions are sent as `compaction_update` (with the summary), also when a session is loaded. Needs SDK 1.0 or newer |
+| `session.notices` | Without `session.compaction`, a finished or failed compaction is sent as a `notice`. Needs SDK 1.0 or newer |
 
 ---
 
@@ -224,7 +226,7 @@ curl -s -N -X POST http://127.0.0.1:8000/runs \
 | `session/fork` | Branches a session at a given message index; returns a fresh `session_id` with the trimmed history |
 | `session/resume` | Re-attaches to an existing session by id (equivalent to `load` for saved sessions, but does not replay history) |
 | `session/set_mode` | Switches the session between `auto` / `review` / `read-only`; emits a `current_mode_update` notification |
-| `session/set_config_option` | Changes the session model, mode, or Qwen3.8 `reasoning_effort`; returns the complete updated option list |
+| `session/set_config_option` | Changes the session model, mode, or Ollama `reasoning_effort`; returns the complete updated option list |
 
 ### Streaming updates pushed during a prompt
 
@@ -238,6 +240,37 @@ curl -s -N -X POST http://127.0.0.1:8000/runs \
 | `usage_update` | After each provider call — reports token count and estimated cost |
 | `session_info_update` | After the first assistant response — sets the session title in the editor sidebar |
 | `available_commands_update` | Once per session on first prompt — advertises the built-in and extension slash commands; extension commands registered with `hint=` carry it as `input.hint` |
+| `compaction_update` / `notice` | When earlier messages are summarized (`/compact` or automatic), see [Context compaction](#context-compaction) |
+
+### Context compaction
+
+Long threads can be compacted: the earlier messages are replaced by one summary
+written by the model, and the latest messages stay as they are (see
+[configuration](configuration.md#context-compaction)). Aar handles compaction
+itself; the editor only displays it.
+
+- **`/compact [focus]`** is advertised in `available_commands_update` and runs
+  as a normal `session/prompt` turn. It does not go to the model as a message.
+  `session/cancel` stops it (`stop_reason: "cancelled"`).
+- **Automatic** compaction runs inside a prompt turn when the session config
+  uses `context_strategy: "summarize"` with `compaction.enabled` and a
+  `context_window`.
+
+How the editor sees it depends on the client capabilities from `initialize`:
+
+| Client advertises | Aar sends |
+|---|---|
+| `session.compaction` | `compaction_update` with `status: "in_progress"`, then `completed` (with the summary as `summary`), `failed` (with `error`) or `cancelled`. On `session/load` the stored summary is replayed as a `completed` compaction instead of a user message |
+| `session.notices` only | One `notice` when it ends: `info` "Context compacted" with the before/after token estimate, or `warning` when it failed |
+| neither | One italic line of agent text when it ends |
+
+After a completed compaction Aar also sends a `usage_update` with the smaller
+context, when a context window is configured. Aar never asks the editor to drop
+earlier messages: the full thread stays visible, only the model's context shrinks.
+
+`compaction_update` and `notice` exist from `agent-client-protocol` 1.0 on.
+With older SDKs the `session` capabilities are not parsed, so editors get the
+text line.
 
 ### Extension UI panels (`_aar/panel_*`)
 
@@ -354,11 +387,14 @@ Replace `/path/to/aar` with your actual clone path.
 }
 ```
 
-> **Tip:** You can also load any of the bundled servers directly from the Aar CLI using the `--mcp`
-> flag instead of wiring them through Zed:
+> **Tip:** You can also load any of the bundled servers directly from the Aar CLI using the
+> `--mcp-config` flag instead of wiring them through Zed:
 > ```bash
-> aar chat --mcp tools/mcp_web.json
+> aar chat --mcp-config tools/mcp_web.json
 > ```
+>
+> For the Windows desktop server (`tools/windows_mcp`, Windows only) see
+> [MCP — Windows desktop automation](mcp.md#enable-it-over-acp-zed).
 
 ### Model selection
 
@@ -435,7 +471,7 @@ global `self._config`:
 | `set_config_option("auto_approve_writes", v)` | `require_approval_for_writes = not v` — single flag |
 | `set_config_option("auto_approve_execute", v)` | `require_approval_for_execute = not v` — single flag |
 | `set_config_option("read_only", v)` | `read_only = v` — single flag |
-| `set_config_option("reasoning_effort", v)` | Sets Ollama Qwen3.8 `extra.reasoning_effort` to `xhigh`, `medium`, or `low` for the session |
+| `set_config_option("reasoning_effort", v)` | Sets `extra.reasoning_effort` to `xhigh`, `medium`, or `low` for the session; offered for Ollama profiles that set `reasoning_effort` and for every `qwen3.8` profile |
 
 `set_mode` is coarse (rewrites all three flags together); `set_config_option` is fine-grained
 (one flag at a time). After `set_mode("auto")` followed by `set_config_option("read_only", true)`
@@ -487,9 +523,16 @@ Benefits:
 - A `timeout` argument (default 60s) caps the wait; timeouts trigger `terminal/kill` + `terminal/release`
   so the editor never leaks PTYs
 
+Its prompt guidelines tell the model to prefer it over the local shell tool(s) actually registered —
+`bash`, `powershell`, or both — and say why for each (bash on Windows routes through WSL; powershell
+runs in Aar's own subprocess with a filtered environment). After repeated environment-shaped
+failures of either shell tool (`command not found`, `is not recognized as`, `ModuleNotFoundError`, …)
+the loop injects a one-shot hint toward `acp_terminal` (see
+[agent_loop.md](agent_loop.md#5-shell-bash--powershell--acp_terminal-pivot-hint)).
+
 If the client does **not** advertise terminal support, `acp_terminal` is not registered — the agent
-falls back to the local `bash` tool (which still honors Aar's sandbox and deny-list). This avoids
-issuing `terminal/*` calls to a peer that would reject them.
+falls back to the local `bash` / `powershell` tool (which still honors Aar's sandbox and deny-list).
+This avoids issuing `terminal/*` calls to a peer that would reject them.
 
 ---
 
@@ -535,12 +578,13 @@ it. Only `aar acp` (stdio) and `create_acp_asgi_app` need it at runtime.
 
 ### Supported SDK versions
 
-Aar declares `agent-client-protocol>=0.10.0,<1.0` and is tested against the
-minimum and latest stable releases (0.10.0 and 0.12.1). Those versions speak
-**wire protocol version 1**, so an Aar agent built on an older SDK still
-interoperates with a newer client; it simply does not advertise newer
-capabilities. The 1.0 release candidates contain breaking schema and helper-API
-changes and remain unsupported until Aar completes a dedicated migration.
+Aar declares `agent-client-protocol>=0.10.0,<2.0` and is tested against
+0.10.0 and 1.1.0. All of them speak **wire protocol version 1**, so an Aar agent
+built on an older SDK still interoperates with a newer client; it simply does not
+use newer features. Session compaction updates and notices need 1.0 or newer.
+1.0 removed the `acp.text_block` / `acp.update_agent_message` helpers; Aar
+builds those updates from the `acp.schema` classes instead (`agent_text()` in
+`transports/acp/common.py`), which exist in every supported version.
 
 One behavioural note for 0.12+: the *unstable* `session/set_model` method was
 removed (`SetSessionModelResponse`, `SetSessionModelRequest`, `ModelInfo` and

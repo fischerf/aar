@@ -1,6 +1,7 @@
 """
 config.py — Configuration management for Signal MCP Server
 """
+
 from __future__ import annotations
 
 import json

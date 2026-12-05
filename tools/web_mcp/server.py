@@ -50,11 +50,7 @@ async def search(
         return "No results found."
     lines = []
     for i, r in enumerate(results, 1):
-        lines.append(
-            f"{i}. {r['title']}\n"
-            f"   {r['url']}\n"
-            f"   {r['snippet']}"
-        )
+        lines.append(f"{i}. {r['title']}\n   {r['url']}\n   {r['snippet']}")
     return "\n\n".join(lines)
 
 

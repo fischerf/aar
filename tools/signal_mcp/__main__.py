@@ -7,6 +7,7 @@ Usage:
     python -m signal_mcp send +15551234567 "Hello!"
     python -m signal_mcp receive
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -28,6 +29,7 @@ async def _main() -> None:
 
     if command == "onboard":
         from .auth import run_onboarding
+
         await run_onboarding()
 
     elif command == "send":
@@ -37,6 +39,7 @@ async def _main() -> None:
         from .config import load_config
         from .logging_config import setup_logging
         from .signal_client import SignalClient
+
         cfg = load_config()
         setup_logging(cfg.log_level)
         async with SignalClient(cfg.api_base_url, cfg.account_number or "") as client:
@@ -47,6 +50,7 @@ async def _main() -> None:
         from .config import load_config
         from .logging_config import setup_logging
         from .signal_client import SignalClient
+
         cfg = load_config()
         setup_logging(cfg.log_level)
         async with SignalClient(cfg.api_base_url, cfg.account_number or "") as client:
@@ -59,6 +63,7 @@ async def _main() -> None:
     else:
         # Default: run MCP server
         from .server import serve
+
         await serve()
 
 

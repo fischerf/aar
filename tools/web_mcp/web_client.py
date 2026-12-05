@@ -65,12 +65,9 @@ async def _wait_for_rate_limit() -> None:
 # HTTP helper
 # ---------------------------------------------------------------------------
 
-_USER_AGENT = (
-    "Mozilla/5.0 (compatible; WebMCP/1.0; +https://github.com/fischerf/aar)"
-)
+_USER_AGENT = "Mozilla/5.0 (compatible; WebMCP/1.0; +https://github.com/fischerf/aar)"
 _TIMEOUT = 15.0
 _MAX_REDIRECTS = 5
-
 
 
 def _cache_key(prefix: str, value: str) -> str:
@@ -88,7 +85,6 @@ async def _http_get(url: str, *, headers: dict[str, str] | None = None) -> httpx
         timeout=_TIMEOUT,
         follow_redirects=True,
         max_redirects=_MAX_REDIRECTS,
-
     ) as client:
         return await client.get(url, headers=merged_headers)
 
@@ -159,7 +155,6 @@ async def search(query: str, limit: int = 10) -> list[dict[str, str]]:
         timeout=_TIMEOUT,
         follow_redirects=True,
         max_redirects=_MAX_REDIRECTS,
-
     ) as client:
         resp = await client.post(
             _DDG_URL,
@@ -180,8 +175,20 @@ async def search(query: str, limit: int = 10) -> list[dict[str, str]]:
 # ---------------------------------------------------------------------------
 
 _STRIP_TAGS = {
-    "script", "style", "nav", "footer", "header", "aside", "form",
-    "iframe", "noscript", "svg", "button", "input", "select", "textarea",
+    "script",
+    "style",
+    "nav",
+    "footer",
+    "header",
+    "aside",
+    "form",
+    "iframe",
+    "noscript",
+    "svg",
+    "button",
+    "input",
+    "select",
+    "textarea",
 }
 
 _MAX_TEXT_LENGTH = 20_000  # characters
@@ -286,12 +293,14 @@ async def read_rss(feed_url: str, limit: int = 20) -> dict[str, Any]:
         summary = entry.get("summary", "")
         if len(summary) > 500:
             summary = summary[:500] + "..."
-        entries.append({
-            "title": entry.get("title", ""),
-            "link": entry.get("link", ""),
-            "published": entry.get("published", ""),
-            "summary": summary,
-        })
+        entries.append(
+            {
+                "title": entry.get("title", ""),
+                "link": entry.get("link", ""),
+                "published": entry.get("published", ""),
+                "summary": summary,
+            }
+        )
 
     result = {
         "feed_title": feed.feed.get("title", ""),

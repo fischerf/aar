@@ -1,7 +1,7 @@
 # Project Rules — Aar Agent Framework
 
 ## Code style
-- Python 3.11+. Use type hints on all public functions.
+- Python 3.12.2+. Use type hints on all public functions.
 - Format with ruff. Follow existing patterns in the codebase.
 - Prefer `pathlib.Path` over `os.path`.
 

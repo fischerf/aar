@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from agent.core.config import AgentConfig, ProviderConfig
 from agent.core.events import ContentBlock, Event, SessionEvent
@@ -15,10 +15,14 @@ from agent.core.state import AgentState
 from agent.extensions.manager import ExtensionManager
 from agent.providers.base import Provider
 from agent.safety.permissions import ApprovalCallback
+from agent.tools.builtin.acp_terminal import adapt_acp_terminal_tool
 from agent.tools.builtin.filesystem import register_filesystem_tools
-from agent.tools.builtin.shell import register_shell_tools
+from agent.tools.builtin.shell import SHELL_TOOL_NAMES, register_configured_shell_tools
 from agent.tools.execution import ToolExecutor
 from agent.tools.registry import ToolRegistry
+
+if TYPE_CHECKING:
+    from agent.core.compaction import CompactionResult
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +116,6 @@ class Agent:
 
         enabled = set(self.config.tools.enabled_builtins)
         fs_tools = {"read_file", "write_file", "edit_file", "list_directory"}
-        shell_tools = {"bash"}
         search_tools = {"grep", "find_files"}
 
         # Track pre-existing tools (e.g. MCP) so we don't prune them
@@ -120,20 +123,26 @@ class Agent:
 
         if enabled & fs_tools:
             register_filesystem_tools(self.registry)
-        if enabled & shell_tools:
-            register_shell_tools(
-                self.registry,
-                sandbox=self.executor.sandbox,
-                default_timeout=self.config.tools.bash_default_timeout,
-                hard_cap=self.config.tools.command_timeout,
-            )
+        # bash / powershell — which of them depends on the host and sandbox
+        # mode; a powershell that stands in for a missing bash must survive
+        # the prune below.
+        shell_registered = register_configured_shell_tools(
+            self.registry,
+            self.config.tools,
+            self.config.safety.sandbox.mode,
+            sandbox=self.executor.sandbox,
+        )
         if enabled & search_tools:
             register_search_tools(self.registry)
 
         # Only prune builtins we just added that weren't explicitly enabled
         newly_added = set(self.registry.names()) - pre_existing
-        for name in newly_added - enabled:
+        for name in newly_added - enabled - shell_registered:
             self.registry.unregister(name)
+
+        # The ACP transport registers acp_terminal before the shell tools exist;
+        # word its guidelines for the ones that do now.
+        adapt_acp_terminal_tool(self.registry, SHELL_TOOL_NAMES & set(self.registry.names()))
 
         # Registered last, and only when configured: it is the one built-in
         # whose capability is defined by config rather than by its own code.
@@ -201,6 +210,7 @@ class Agent:
             tool_snippets=self.registry.get_prompt_snippets() or None,
             tool_guidelines=self.registry.get_prompt_guidelines() or None,
             skills_text=skills_text,
+            shell_tools=sorted(SHELL_TOOL_NAMES & set(self.registry.names())),
         )
 
     def on_event(self, callback: Callable[[Event], Any]) -> None:
@@ -270,10 +280,14 @@ class Agent:
 
     def _warn_capability_mismatch(self, session: Session) -> None:
         """Log warnings if the new provider lacks capabilities used in the session so far."""
-        from agent.core.events import ToolCall, UserMessage
+        from agent.core.events import ToolCall, ToolResult, UserMessage
 
         has_tool_calls = any(isinstance(e, ToolCall) for e in session.events)
-        has_images = any(isinstance(e, UserMessage) and e.is_multimodal for e in session.events)
+        has_images = any(
+            (isinstance(e, UserMessage) and e.is_multimodal)
+            or (isinstance(e, ToolResult) and e.images)
+            for e in session.events
+        )
 
         if has_tool_calls and not self.provider.supports_tools:
             logger.warning(
@@ -396,6 +410,36 @@ class Agent:
         )
 
         return session
+
+    async def compact(
+        self,
+        session: Session,
+        instructions: str = "",
+    ) -> CompactionResult | None:
+        """Summarize the earlier messages of *session* now (``/compact``).
+
+        Works whatever ``context_strategy`` is configured: the last
+        ``compaction.keep_recent_tokens`` (at least the latest turn) stay
+        verbatim, everything before becomes one summary message. *instructions*
+        tells the summary what to focus on. Emits
+        :class:`~agent.core.events.CompactionEvent` to the event callbacks and
+        records it on the session.
+
+        Returns ``None`` when there is nothing to compact yet. Exceptions from
+        the summary call are raised after a ``failed`` event.
+        """
+        from agent.core.compaction import compact_session
+
+        self.last_session = session
+        return await compact_session(
+            session,
+            self.provider,
+            self.config.effective_context_window(),
+            self.config.compaction,
+            force=True,
+            instructions=instructions,
+            emit=self.emit,
+        )
 
     async def chat(
         self,

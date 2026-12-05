@@ -162,7 +162,9 @@ async def _run_test(args: argparse.Namespace) -> int:
                 to_run = [args.tool]
                 if args.tool not in tools:
                     print(
-                        yellow(f"\n  WARNING: Tool '{args.tool}' not in discovered list; trying anyway...")
+                        yellow(
+                            f"\n  WARNING: Tool '{args.tool}' not in discovered list; trying anyway..."
+                        )
                     )
             else:
                 to_run = [t for t in ["search", "fetch", "read_rss"] if t in tools]

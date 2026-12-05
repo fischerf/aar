@@ -107,7 +107,7 @@ async def _run_test(args: argparse.Namespace) -> int:
     """
     try:
         from mcp import ClientSession
-        from mcp.client.stdio import StdioServerParameters, get_default_environment, stdio_client
+        from mcp.client.stdio import StdioServerParameters, stdio_client
     except ImportError:
         print(red("ERROR: 'mcp' package not installed.  Run:  pip install mcp>=1.0"))
         return 1
@@ -141,7 +141,6 @@ async def _run_test(args: argparse.Namespace) -> int:
 
             _saved = _sys.path[:]
             _sys.path.insert(0, str(_HERE))
-            import importlib
             import os as _os
 
             _os.environ.setdefault("GITLAB_SSL_VERIFY", env.get("GITLAB_SSL_VERIFY", "1"))

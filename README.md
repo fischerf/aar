@@ -21,10 +21,18 @@
 **Adaptive Action & Reasoning Agent**
 
 [![Website](https://img.shields.io/badge/website-fischerf.github.io%2Faar-blue?style=flat-square)](https://fischerf.github.io/aar/)
+[![Made in the EU](https://img.shields.io/badge/made%20in%20the-EU-003399?style=flat-square)](#)
+[![Runs fully local](https://img.shields.io/badge/runs%20fully%20local-Ollama-2ea44f?style=flat-square)](#)
+[![No telemetry](https://img.shields.io/badge/telemetry-none-2ea44f?style=flat-square)](#)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
 
 </div>
 
 A lean, provider-agnostic agent framework with a thin core loop, typed event model, sandboxed tool execution, pluggable transports, and an extension API.
+
+**Made in the EU, open source, no telemetry.** aar collects no usage data. With a local model via Ollama, your
+prompts, files and sessions never leave your machine, which makes GDPR-compliant use easy. With a cloud provider,
+only what you send to that provider leaves it.
 
 <table width="100%">
   <tr>
@@ -43,15 +51,28 @@ A lean, provider-agnostic agent framework with a thin core loop, typed event mod
   </tr>
 </table>
 
+## Aar Desktop – aar for everyone on Windows
+
+[**Aar Desktop**](https://github.com/fischerf/aar-desktop) puts aar into a small eagle in the corner of the screen,
+no terminal needed. Ask in plain words: it opens programs, clicks, types, reads documents and finds photos by what
+is in them, and asks before it changes anything. One installer brings aar, its own Python and a Windows desktop
+MCP server along and runs locally with Ollama. See the [website](https://fischerf.github.io/aar-desktop/) or
+the [releases](https://github.com/fischerf/aar-desktop/releases).
+
+<div align="center">
+  <img src="https://fischerf.github.io/aar-desktop/img/en/aar-desktop.gif" alt="Aar Desktop opens Paint and paints a sunset over the sea" width="800" />
+</div>
+
 ## Design goals
 
 - **Thin core loop** — the main execution path is small and readable at a glance
 - **Typed event model** — every message, tool call, and result is a typed, serializable event
 - **Provider-agnostic** — swap between Anthropic, OpenAI, Ollama, Gemini, or any OpenAI-compatible endpoint without changing agent code
-- **Runtime provider switching** — switch between configured providers mid-session with `/model`; conversation history is preserved
+- **Runtime provider switching** — switch between configured providers mid-session with `/model`; conversation history is preserved. `/effort` changes the model's reasoning effort the same way
 - **Safe by default** — path restrictions, a best-effort command deny-list (keep `require_approval_for_execute` on), and approval gates built in
 - **Modular transports** — the same agent runs from CLI, TUI, web API, or embedded in your code
 - **Persistent sessions** — every run is saved as JSONL and resumable
+- **Context compaction** — `/compact` (or automatic compaction when the context fills up) summarizes the earlier messages of a long thread so it can go on; ACP editors such as Zed show it as a compaction
 - **Observable** — every provider call and tool execution is timed; sessions carry a `trace_id`
 - **Cost-aware** — live token and cost tracking with configurable budget limits and visual warnings
 - **Cancellable** — cooperative and hard cancellation built in
@@ -140,30 +161,40 @@ Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or point `base_url`
 > /model ollama/llama3
 ```
 
-### Ollama Qwen3.8 reasoning effort
+### Reasoning effort
 
-Qwen3.8 supports configurable reasoning depth. Add `reasoning_effort` to the Ollama provider's
-`extra` settings:
+Thinking models can reason more or less deeply. Set a default level per profile in `extra`:
 
 ```json
 {
   "provider": {
     "name": "ollama",
-    "model": "qwen3.8:latest",
+    "model": "qwen4:35b-a3b",
     "extra": {
       "supports_reasoning": true,
-      "reasoning_effort": "medium"
+      "reasoning_effort": "high"
     }
   }
 }
 ```
 
-Supported values are `xhigh` (the model default), `medium`, and `low`. Aar forwards the value as
-Ollama's `options.reasoning_effort` for streaming and non-streaming requests while emitting the
-separate thinking trace as typed reasoning events.
+and change it during a session with `/effort` in `chat`, `tui` and `tui --fixed`:
 
-When Qwen3.8 is active through `aar acp`, compatible editors also show a per-session **Reasoning
-effort** selector. Changes apply to the next prompt without modifying the configuration file.
+```
+> /effort
+Reasoning effort for ollama/qwen4:35b-a3b: high
+Levels: off, low, medium, high, xhigh, max
+> /effort xhigh
+> /effort default
+```
+
+Levels differ per model. For Ollama they come from the model itself (Qwen4 `off … max`, Qwen3.8
+`off, low, medium, xhigh`, Gemma 4 `off, on`); Aar sends the level as Ollama's `think` value. For
+OpenAI-compatible providers the level is sent as `reasoning_effort`; declare the model's levels in
+`extra.reasoning_levels` to have `/effort` check them.
+
+Through `aar acp`, compatible editors also show a per-session **Reasoning effort** selector for
+Ollama profiles. Changes apply to the next prompt without modifying the configuration file.
 
 See [Providers — Ollama](docs/providers.md#ollama) for additional Ollama options.
 
@@ -334,8 +365,9 @@ See [`docs/architecture.md`](docs/architecture.md) for a detailed walkthrough.
 - Provider SDK as needed: `anthropic`, `openai`, `google-genai`
 - ACP transport: `agent-client-protocol >= 0.10, < 1.0`
 - MCP bridge: `mcp >= 1.28.1, < 2.0`
+- Windows desktop MCP server (optional, `pip install -e ".[windows]"`): `uiautomation >= 2.0.20` — see [MCP](docs/mcp.md#bundled-server-windows-desktop-automation)
 
-### Windows — `bash` tool
+### Windows — `bash` and `powershell` tools
 
 The `bash` built-in tool requires **WSL** (Windows Subsystem for Linux). Install it once:
 
@@ -344,6 +376,12 @@ wsl --install
 ```
 
 > Not required if you do not enable the `bash` built-in tool.
+
+Without WSL, use the native `powershell` built-in tool (`pwsh` if installed, else the Windows
+PowerShell 5.1 that ships with Windows). On a Windows PC without bash, `aar init` enables it
+instead of `bash`, and an existing config that enables `bash` gets `powershell` in its place.
+It has the same approval, read-only and deny-list handling as `bash`; see
+[Configuration — Windows without WSL](docs/configuration.md#windows-without-wsl-powershell).
 
 For strong process isolation, use the built-in `wsl` sandbox mode — it routes all agent shell
 commands through a dedicated, disposable Alpine distro instead of your main WSL environment:
@@ -371,14 +409,14 @@ See [Safety — `wsl` sandbox mode](docs/safety.md#wsl--dedicated-wsl2-distro) f
 | [Providers](docs/providers.md) | Anthropic, OpenAI, Ollama, Gemini, Generic setup and options |
 | [Gemini provider](docs/providers_gemini.md) | Gemini SDK mode, HTTP mode, thinking/reasoning, `extra` key reference |
 | [Safety](docs/safety.md) | Deny lists, path restrictions, sandbox modes, approval callbacks |
-| [MCP](docs/mcp.md) | MCP host integration — CLI config, programmatic API, transports, reference tables |
+| [MCP](docs/mcp.md) | MCP host integration — CLI config, programmatic API, transports, annotation-based approvals, bundled Windows desktop server, reference tables |
 | [Web API](docs/web-api.md) | HTTP endpoints, SSE streaming, ASGI embedding, per-request safety |
 | [Themes & Layout](docs/themes.md) | Built-in themes, custom themes, layout sections, full-screen fixed-bar mode, keyboard shortcut reference |
 | [Extensions](docs/extensions.md) | Extension API, creating extensions, event hooks, tools, commands, auto-discovery, publishing to PyPI |
 | [Development](docs/development.md) | Programmatic usage, image input, custom tools, events, sessions, cancellation, observability, testing |
 | [Architecture](docs/architecture.md) | Component walkthrough, core loop, event flow, provider internals |
 | [Agent Loop & Guardrails](docs/agent_loop.md) | Core loop flow diagram, guardrail mechanics, state transitions, config tuning |
-| [Tools](docs/tools.md) | Built-in tool reference — grep, find_files, read_file, write_file, edit_file, list_directory, bash, spawn_agent |
+| [Tools](docs/tools.md) | Built-in tool reference — grep, find_files, read_file, write_file, edit_file, list_directory, bash, powershell, spawn_agent |
 | [Prompting](docs/prompting.md) | System prompt design, provider-specific tips, tool guidance |
 | [Image generation & editing](docs/image-generation.md) | Driving the qwen-image sidecar from `aar run` / `chat` / `tui` — generate, edit, transparency (checking and cleaning alpha), GPU sharing with the chat model, troubleshooting |
 | [Sprite sheet workflow](docs/sprite-sheet-workflow.md) | Recipe — generate a transparent sprite sheet with the qwen-image sub-agent and build a game around it; two-GPU pinning, timeouts |

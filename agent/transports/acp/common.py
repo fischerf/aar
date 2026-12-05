@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 from agent.core.config import AgentConfig, load_config
-from agent.core.events import ToolCall
+from agent.core.events import CompactionEvent, ToolCall
 from agent.core.state import AgentState
 from agent.safety.permissions import ApprovalResult
 from agent.tools.schema import SideEffect, ToolSpec
@@ -141,6 +141,56 @@ def _extract_text(prompt_blocks: list) -> str:
                 elif res_uri:
                     parts.append(f"[resource: {res_uri}]")
     return "\n".join(parts)
+
+
+def _extract_images(prompt_blocks: list) -> list[tuple[str, str]]:
+    """``(mime, base64 data)`` of the inline image blocks of an ACP prompt."""
+    images: list[tuple[str, str]] = []
+    for block in prompt_blocks:
+        if isinstance(block, dict):
+            btype = block.get("type", "")
+            data = block.get("data")
+            mime = block.get("mimeType") or block.get("mime_type")
+        else:
+            btype = getattr(block, "type", "") or ""
+            data = getattr(block, "data", None)
+            mime = getattr(block, "mime_type", None)
+        if btype == "image" and isinstance(data, str) and data and isinstance(mime, str):
+            images.append((mime, data))
+    return images
+
+
+def _prompt_content(prompt_blocks: list, *, max_image_bytes: int) -> tuple[str, Any, list[str]]:
+    """Text, agent input and problems for an ACP prompt.
+
+    Without images the agent input is the plain text (as before). With images
+    it is ``[ImageURLBlock…, TextBlock]`` – images first, which vision models
+    handle best – so they reach the model instead of an ``[image]`` placeholder.
+    Images of another type or above *max_image_bytes* are left out and
+    reported in the third element.
+    """
+    from agent.core.events import TextBlock
+    from agent.core.multimodal import check_tool_image, image_block_from_base64
+
+    text_parts = [b for b in prompt_blocks if not _is_image_block(b)]
+    text = _extract_text(text_parts)
+    blocks: list[Any] = []
+    problems: list[str] = []
+    for mime, data in _extract_images(prompt_blocks):
+        block = image_block_from_base64(data, mime)
+        why = check_tool_image(block, max_image_bytes)
+        if why:
+            problems.append(why)
+            continue
+        blocks.append(block)
+    if not blocks:
+        return text, text, problems
+    return text, [*blocks, TextBlock(text=text or "Describe the image.")], problems
+
+
+def _is_image_block(block: Any) -> bool:
+    btype = block.get("type", "") if isinstance(block, dict) else getattr(block, "type", "")
+    return btype == "image"
 
 
 def _map_stop_reason(state: AgentState) -> str:
@@ -310,6 +360,14 @@ def _available_commands(
             name="policy",
             description="Show the active safety policy: approval mode and path restrictions",
         ),
+        AvailableCommand(
+            name="compact",
+            description=(
+                "Summarize the earlier messages of this thread to free up context; "
+                "the latest messages stay as they are"
+            ),
+            input=UnstructuredCommandInput(hint="optional: what the summary should focus on"),
+        ),
     ]
     if extra:
         for name, desc in extra.items():
@@ -327,6 +385,81 @@ def _available_commands(
 # Line starts that mark plain-text layout (trees, indented listings) which a
 # Markdown renderer would reflow into one paragraph.
 _PREFORMATTED_STARTS = ("├", "└", "│", "┌", " ", "\t")
+
+
+def agent_text(text: str) -> Any:
+    """An ``agent_message_chunk`` update carrying *text*.
+
+    Built from the schema classes because the SDK's ``text_block`` /
+    ``update_agent_message`` helpers are gone in SDK 1.x.
+    """
+    from acp.schema import AgentMessageChunk, TextContentBlock
+
+    return AgentMessageChunk(
+        content=TextContentBlock(type="text", text=text),
+        session_update="agent_message_chunk",
+    )
+
+
+def client_session_capability(client_capabilities: Any, name: str) -> bool:
+    """True when the client advertised ``clientCapabilities.session.<name>``.
+
+    ``compaction`` and ``notices`` are opt-in: an agent must not send those
+    updates unless the client asked for them. SDKs before 1.0 do not parse
+    the ``session`` block at all, so this is False with them.
+    """
+    session = getattr(client_capabilities, "session", None)
+    if isinstance(session, dict):
+        return session.get(name) is not None
+    return getattr(session, name, None) is not None
+
+
+def _compaction_text(event: CompactionEvent) -> tuple[str, str]:
+    """Title and description for a finished compaction."""
+    if event.status == "completed":
+        detail = f"Summarized {event.messages_summarized} earlier messages"
+        if event.tokens_before:
+            detail += f": about {event.tokens_before:,} → {event.tokens_after:,} tokens"
+        return "Context compacted", detail + "."
+    if event.status == "failed":
+        return "Context compaction failed", event.error or "unknown error"
+    return "Context compaction cancelled", ""
+
+
+def compaction_updates(event: CompactionEvent, *, compaction: bool, notices: bool) -> list[Any]:
+    """``session/update`` payloads that show *event* in the client.
+
+    * ``compaction`` (client advertised ``session.compaction``): one
+      ``compaction_update`` per status, the summary goes with ``completed``.
+    * else ``notices`` (``session.notices``): one notice when it ends.
+    * else: one line of agent text when it ends.
+    """
+    if compaction:
+        from acp.schema import SessionUpdateCompactionUpdate, TextContentBlock
+
+        summary = None
+        if event.status == "completed" and event.summary:
+            summary = [TextContentBlock(type="text", text=event.summary)]
+        return [
+            SessionUpdateCompactionUpdate(
+                compaction_id=event.compaction_id,
+                status=event.status,
+                summary=summary,
+                error=event.error or None,
+            )
+        ]
+    if event.status == "in_progress":
+        return []
+    title, description = _compaction_text(event)
+    if notices:
+        from acp.schema import SessionUpdateNotice
+
+        severity = "info" if event.status == "completed" else "warning"
+        return [
+            SessionUpdateNotice(severity=severity, title=title, description=description or None)
+        ]
+    line = f"{title}. {description}" if description else f"{title}."
+    return [agent_text(f"_{line}_\n\n")]
 
 
 def format_command_reply(text: str) -> str:

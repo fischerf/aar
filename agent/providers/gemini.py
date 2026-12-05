@@ -59,6 +59,7 @@ import base64
 import json
 import logging
 import os
+import re
 import uuid
 from typing import Any, AsyncIterator
 
@@ -66,6 +67,7 @@ import httpx
 
 from agent.core.config import ProviderConfig
 from agent.core.events import ProviderMeta, ReasoningBlock, StopReason, ToolCall
+from agent.core.multimodal import split_data_uri
 from agent.providers.base import Provider, ProviderResponse, StreamDelta
 from agent.providers.errors import (
     AuthFailure,
@@ -125,6 +127,12 @@ class GeminiProvider(Provider):
         # to suppress thoughts (saves output tokens at the cost of visibility).
         self._include_thoughts: bool = bool(
             config.extra.get("include_thoughts", self._thinking_budget != 0)
+        )
+
+        # Multimodal function responses were introduced with Gemini 3.
+        model_version = re.match(r"gemini-(\d+)", model_lower.rsplit("/", 1)[-1])
+        self._multimodal_function_responses = bool(
+            model_version and int(model_version.group(1)) >= 3
         )
 
         # ── Mode selection ────────────────────────────────────────────────────────────
@@ -248,7 +256,11 @@ class GeminiProvider(Provider):
         tools: list[dict[str, Any]] | None,
         system: str,
     ) -> ProviderResponse:
-        contents = _build_contents(messages, sdk_mode=True)
+        contents = _build_contents(
+            messages,
+            sdk_mode=True,
+            multimodal_function_responses=self._multimodal_function_responses,
+        )
         cfg = self._build_sdk_config(system, tools)
 
         response = await self._sdk_client.aio.models.generate_content(
@@ -264,7 +276,11 @@ class GeminiProvider(Provider):
         tools: list[dict[str, Any]] | None,
         system: str,
     ) -> AsyncIterator[StreamDelta]:
-        contents = _build_contents(messages, sdk_mode=True)
+        contents = _build_contents(
+            messages,
+            sdk_mode=True,
+            multimodal_function_responses=self._multimodal_function_responses,
+        )
         cfg = self._build_sdk_config(system, tools)
 
         tool_acc: list[dict[str, Any]] = []
@@ -509,9 +525,7 @@ class GeminiProvider(Provider):
                             )
                         yield StreamDelta(
                             done=True,
-                            meta=_http_provider_meta(
-                                self.config.model, usage, response_headers
-                            )
+                            meta=_http_provider_meta(self.config.model, usage, response_headers)
                             if usage
                             else None,
                         )
@@ -525,9 +539,7 @@ class GeminiProvider(Provider):
         # Fallback sentinel if finish_reason never arrived in the stream.
         yield StreamDelta(
             done=True,
-            meta=_http_provider_meta(self.config.model, usage, response_headers)
-            if usage
-            else None,
+            meta=_http_provider_meta(self.config.model, usage, response_headers) if usage else None,
         )
 
     def _build_http_payload(
@@ -537,7 +549,9 @@ class GeminiProvider(Provider):
         system: str,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
-            "contents": _build_contents(messages),
+            "contents": _build_contents(
+                messages, multimodal_function_responses=self._multimodal_function_responses
+            ),
         }
 
         if system:
@@ -608,8 +622,34 @@ def _signature_for_request(block: dict[str, Any], *, sdk_mode: bool) -> str | by
         return signature.encode()
 
 
+def _image_part(block: dict[str, Any], *, sdk_mode: bool = False) -> dict[str, Any] | None:
+    """Convert an internal ``image_url`` block to a Gemini ``inlineData`` part.
+
+    Only ``data:`` URIs are supported (Gemini's ``fileData`` needs an uploaded
+    file URI); anything else is dropped with a debug log. The SDK's ``Blob``
+    takes raw bytes, the REST API base-64 text.
+    """
+    url = block.get("image_url", {}).get("url", "")
+    parsed = split_data_uri(url)
+    if parsed is None:
+        logger.debug("Gemini: dropping non-inline image %r", url[:80])
+        return None
+    mime, payload = parsed
+    data: Any = payload
+    if sdk_mode:
+        try:
+            data = base64.b64decode(payload, validate=True)
+        except ValueError:
+            logger.debug("Gemini: dropping image with invalid base64 data")
+            return None
+    return {"inlineData": {"mimeType": mime, "data": data}}
+
+
 def _build_contents(
-    messages: list[dict[str, Any]], *, sdk_mode: bool = False
+    messages: list[dict[str, Any]],
+    *,
+    sdk_mode: bool = False,
+    multimodal_function_responses: bool = True,
 ) -> list[dict[str, Any]]:
     """Convert internal Anthropic-style messages to Gemini ``contents`` format.
 
@@ -618,6 +658,9 @@ def _build_contents(
     Gemini uses ``parts`` instead of ``content``, and tool interactions are
     represented as ``functionCall`` / ``functionResponse`` parts rather than
     OpenAI-style ``tool_calls`` / ``role=tool`` messages.
+
+    Gemini 3+ tool images are nested in ``functionResponse.parts``. Older
+    models retain the legacy sibling image layout when the flag is false.
 
     A forward-scan mapping of ``tool_use_id → function_name`` is maintained so
     that ``tool_result`` blocks can be emitted as ``functionResponse`` parts
@@ -645,6 +688,7 @@ def _build_contents(
         tool_results = [b for b in content if b.get("type") == "tool_result"]
         if tool_results and role == "user":
             parts: list[dict[str, Any]] = []
+            trailing_images: list[dict[str, Any]] = []
             for tr in tool_results:
                 tid = tr.get("tool_use_id", "")
                 # Look up the original function name registered during the
@@ -652,14 +696,24 @@ def _build_contents(
                 fname = _tool_id_to_name.get(tid, tid)
                 result = tr.get("content", "")
                 response_data: Any = {"content": result} if isinstance(result, str) else result
-                parts.append(
-                    {
-                        "functionResponse": {
-                            "name": fname,
-                            "response": response_data,
-                        }
-                    }
-                )
+                function_response: dict[str, Any] = {
+                    "name": fname,
+                    "response": response_data,
+                }
+                # Tool images belong to their function response. Sibling inlineData
+                # parts can make Gemini reject the turn as ending with a model.
+                image_parts = []
+                for img in tr.get("images") or []:
+                    image_part = _image_part(img, sdk_mode=sdk_mode)
+                    if image_part:
+                        image_parts.append(image_part)
+                if image_parts and multimodal_function_responses:
+                    function_response["parts"] = image_parts
+                else:
+                    # Gemini 2.x does not support multimodal function responses.
+                    trailing_images.extend(image_parts)
+                parts.append({"functionResponse": function_response})
+            parts.extend(trailing_images)
             if parts:
                 contents.append({"role": "user", "parts": parts})
             continue
@@ -670,6 +724,10 @@ def _build_contents(
             btype = block.get("type")
             if btype == "text" and block.get("text"):
                 parts.append({"text": block["text"]})
+            elif btype == "image_url":
+                image_part = _image_part(block, sdk_mode=sdk_mode)
+                if image_part:
+                    parts.append(image_part)
             elif btype == "tool_use":
                 _tool_id_to_name[block.get("id", "")] = block.get("name", "")
                 function_part: dict[str, Any] = {
@@ -705,12 +763,16 @@ def _convert_tools_sdk(tools: list[dict[str, Any]]):
 
 
 def _convert_tools_http(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Convert internal tool schemas to Gemini ``functionDeclarations`` dicts."""
+    """Convert tools using the JSON Schema field, matching SDK mode.
+
+    ``parameters`` accepts only Gemini Schema fields, not full MCP JSON
+    Schema (e.g. ``$schema`` and ``$defs``).
+    """
     return [
         {
             "name": t["name"],
             "description": t.get("description", ""),
-            "parameters": t.get("input_schema", {"type": "object", "properties": {}}),
+            "parametersJsonSchema": t.get("input_schema", {"type": "object", "properties": {}}),
         }
         for t in tools
     ]
@@ -839,9 +901,7 @@ def _parse_http_response(
         tool_calls=tool_calls,
         stop_reason=_map_stop_reason(finish_reason, bool(tool_calls)),
         reasoning=reasoning_blocks,
-        meta=_http_provider_meta(
-            data.get("modelVersion", fallback_model), usage, headers or {}
-        ),
+        meta=_http_provider_meta(data.get("modelVersion", fallback_model), usage, headers or {}),
     )
 
 
@@ -863,9 +923,7 @@ def _map_stop_reason(finish_reason: str, has_tool_calls: bool = False) -> str:
 def _diagnostic_headers(headers: httpx.Headers | dict[str, str]) -> dict[str, str]:
     lower_headers = {str(key).lower(): str(value) for key, value in headers.items()}
     return {
-        name: lower_headers[name]
-        for name in _DIAGNOSTIC_HEADER_NAMES
-        if lower_headers.get(name)
+        name: lower_headers[name] for name in _DIAGNOSTIC_HEADER_NAMES if lower_headers.get(name)
     }
 
 
@@ -884,9 +942,7 @@ def _http_provider_meta(
     )
 
 
-def _http_error_detail(
-    status: int, body: str, headers: httpx.Headers | dict[str, str]
-) -> str:
+def _http_error_detail(status: int, body: str, headers: httpx.Headers | dict[str, str]) -> str:
     detail = f"HTTP {status}"
     if body:
         detail += f": {body[:400]}"
@@ -913,9 +969,7 @@ async def _raise_for_status(resp: httpx.Response) -> None:
     detail = _http_error_detail(status, body, headers)
 
     if status in (401, 403):
-        raise AuthFailure(
-            f"Gemini authentication failed ({detail}). Check the configured API key."
-        )
+        raise AuthFailure(f"Gemini authentication failed ({detail}). Check the configured API key.")
     if status == 429:
         raise RateLimited(f"Gemini rate limit exceeded ({detail}).")
     if status in (400, 404, 409, 422):

@@ -10,9 +10,11 @@ after compaction the session events are updated in-place.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from agent.core.compaction.utils import (
     SUMMARIZATION_SYSTEM_PROMPT,
@@ -24,6 +26,7 @@ from agent.core.compaction.utils import (
 )
 from agent.core.events import (
     AssistantMessage,
+    CompactionEvent,
     Event,
     ProviderMeta,
     ToolCall,
@@ -64,7 +67,8 @@ def estimate_message_tokens(message: dict[str, Any]) -> int:
                 chars += len(str(block.get("input", {})))
             elif btype == "tool_result":
                 chars += len(str(block.get("content", "")))
-            elif btype == "image":
+                chars += 4800 * len(block.get("images") or [])
+            elif btype in ("image", "image_url"):
                 chars += 4800  # ~1 200 tokens per image
     return max(1, chars // 4)
 
@@ -81,7 +85,7 @@ def estimate_event_tokens(event: Event) -> int:
     elif isinstance(event, ToolCall):
         chars = len(event.tool_name) + len(str(event.arguments))
     elif isinstance(event, ToolResult):
-        chars = len(event.output)
+        chars = len(event.output) + 4800 * len(event.images)
     else:
         return 0
     return max(1, chars // 4)
@@ -227,6 +231,9 @@ class CompactionResult:
     events_removed: int
     read_files: list[str] = field(default_factory=list)
     modified_files: list[str] = field(default_factory=list)
+    tokens_after: int = 0
+    compaction_id: str = ""
+    messages_summarized: int = 0
 
 
 async def generate_summary(
@@ -234,8 +241,12 @@ async def generate_summary(
     provider: "Provider",
     reserve_tokens: int = 16_384,
     previous_summary: str | None = None,
+    instructions: str = "",
 ) -> str:
-    """Call the LLM to produce a structured summary of the given messages."""
+    """Call the LLM to produce a structured summary of the given messages.
+
+    *instructions* is extra guidance from the user (``/compact <focus>``).
+    """
     conversation_text = serialize_conversation(messages_to_summarize)
 
     prompt_parts = [f"<conversation>\n{conversation_text}\n</conversation>\n"]
@@ -244,6 +255,11 @@ async def generate_summary(
         prompt_parts.append(_UPDATE_PROMPT)
     else:
         prompt_parts.append(_INITIAL_PROMPT)
+    if instructions.strip():
+        prompt_parts.append(
+            "\nThe user asked for this compaction with these instructions; follow them "
+            f"when deciding what to keep:\n{instructions.strip()}"
+        )
 
     response = await provider.complete(
         messages=[{"role": "user", "content": "\n".join(prompt_parts)}],
@@ -264,11 +280,24 @@ def _get_last_usage(session: "Session") -> dict[str, int] | None:
     return None
 
 
+def _last_turn_start(events: list[Event]) -> int:
+    """Index of the latest UserMessage that is not a compaction summary, else 0."""
+    for i in range(len(events) - 1, 0, -1):
+        event = events[i]
+        if isinstance(event, UserMessage) and not event.data.get("compaction_id"):
+            return i
+    return 0
+
+
 async def compact_session(
     session: "Session",
     provider: "Provider",
     context_window: int,
     config: "CompactionConfig",
+    *,
+    force: bool = False,
+    instructions: str = "",
+    emit: Callable[[Event], None] | None = None,
 ) -> CompactionResult | None:
     """Check if compaction is needed and apply it to the session.
 
@@ -277,8 +306,15 @@ async def compact_session(
     generates an LLM summary of older messages and replaces them in
     ``session.events``.
 
+    *force* compacts regardless of the threshold (``/compact``): it keeps the
+    last ``keep_recent_tokens`` verbatim, or at least the latest turn.
+    *instructions* is passed on to the summary prompt. *emit* receives a
+    :class:`~agent.core.events.CompactionEvent` when the compaction starts and
+    one when it ends (``completed``, ``failed`` or ``cancelled``); on failure
+    the exception is re-raised after the event.
+
     Returns a :class:`CompactionResult` when compaction was performed,
-    or ``None`` when the context is still within bounds.
+    or ``None`` when there was nothing to compact.
     """
     from agent.core.session import events_to_messages
 
@@ -288,19 +324,45 @@ async def compact_session(
     last_usage = _get_last_usage(session)
     ctx_tokens = estimate_context_tokens(messages, last_usage)
 
-    if not should_compact(ctx_tokens, context_window, config.reserve_tokens):
+    if not force and not should_compact(ctx_tokens, context_window, config.reserve_tokens):
         return None
 
     # Find where to cut in the event list
     cut_index = find_event_cut_point(session.events, config.keep_recent_tokens)
+    if cut_index <= 0 and force:
+        cut_index = _last_turn_start(session.events)
     if cut_index <= 0:
         return None
 
-    # Convert events-before-cut to messages for the summarization LLM
-    events_to_summarize = session.events[:cut_index]
+    # Retrieve previous summary for iterative update
+    previous_summary: str | None = session.metadata.get("compaction_summary")
+
+    # Convert events-before-cut to messages for the summarization LLM. The old
+    # summary message is left out when its text goes in as <previous-summary>.
+    events_to_summarize = [
+        e
+        for e in session.events[:cut_index]
+        if not (previous_summary and e.data.get("compaction_id"))
+    ]
     messages_to_summarize = events_to_messages(events_to_summarize)
     if not messages_to_summarize:
         return None
+
+    compaction_id = uuid.uuid4().hex[:12]
+    trigger = "manual" if force else "auto"
+
+    def _emit(status: str, **fields: Any) -> None:
+        if emit is not None:
+            emit(
+                CompactionEvent(
+                    compaction_id=compaction_id,
+                    status=status,
+                    trigger=trigger,
+                    tokens_before=ctx_tokens,
+                    context_window=context_window,
+                    **fields,
+                )
+            )
 
     logger.info(
         "Compacting: %d events (%d messages) → summary + %d kept events",
@@ -308,17 +370,25 @@ async def compact_session(
         len(messages_to_summarize),
         len(session.events) - cut_index,
     )
+    _emit("in_progress")
 
-    # Retrieve previous summary for iterative update
-    previous_summary: str | None = session.metadata.get("compaction_summary")
-
-    # Generate structured summary via LLM
-    summary = await generate_summary(
-        messages_to_summarize,
-        provider,
-        reserve_tokens=config.reserve_tokens,
-        previous_summary=previous_summary,
-    )
+    try:
+        # Generate structured summary via LLM
+        summary = await generate_summary(
+            messages_to_summarize,
+            provider,
+            reserve_tokens=config.reserve_tokens,
+            previous_summary=previous_summary,
+            instructions=instructions,
+        )
+        if not summary.strip():
+            raise RuntimeError("the model returned an empty summary")
+    except asyncio.CancelledError:
+        _emit("cancelled")
+        raise
+    except Exception as exc:
+        _emit("failed", error=str(exc) or type(exc).__name__)
+        raise
 
     # File operation tracking
     file_ops = create_file_ops()
@@ -327,19 +397,33 @@ async def compact_session(
     read_files, modified_files = compute_file_lists(file_ops)
     summary += format_file_operations(read_files, modified_files)
 
-    # Apply compaction to the session
+    # Apply compaction to the session. The cut index refers to session.events
+    # as it was before the in_progress event was appended at the end.
     events_removed = cut_index
     summary_content = (
         f"[Context from earlier conversation — "
         f"{ctx_tokens} estimated tokens compacted]\n\n"
         f"{summary}"
     )
-    session.apply_compaction(cut_index, summary_content)
+    session.apply_compaction(cut_index, summary_content, compaction_id=compaction_id)
     session.metadata["compaction_summary"] = summary
+    # ctx_tokens may be the provider's real count (system prompt and tool
+    # schemas included); take off only what the messages shrank by.
+    saved = sum(estimate_message_tokens(m) for m in messages) - sum(
+        estimate_message_tokens(m) for m in session.to_messages()
+    )
+    tokens_after = max(0, ctx_tokens - saved)
 
     logger.info(
         "Compaction complete: %d events removed, summary stored",
         events_removed,
+    )
+    _emit(
+        "completed",
+        tokens_after=tokens_after,
+        events_removed=events_removed,
+        messages_summarized=len(messages_to_summarize),
+        summary=summary,
     )
 
     return CompactionResult(
@@ -348,4 +432,7 @@ async def compact_session(
         events_removed=events_removed,
         read_files=read_files,
         modified_files=modified_files,
+        tokens_after=tokens_after,
+        compaction_id=compaction_id,
+        messages_summarized=len(messages_to_summarize),
     )

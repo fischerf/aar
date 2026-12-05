@@ -9,6 +9,7 @@ import httpx
 
 from agent.core.config import ProviderConfig
 from agent.core.events import ProviderMeta, StopReason, ToolCall
+from agent.core.multimodal import tool_images_followup_message
 from agent.providers.base import FRAMEWORK_EXTRA_KEYS, Provider, ProviderResponse, StreamDelta
 from agent.providers.errors import translate_provider_errors
 
@@ -53,6 +54,13 @@ class OpenAIProvider(Provider):
         if "supports_reasoning" in self.config.extra:
             return bool(self.config.extra["supports_reasoning"])
         return False
+
+    @property
+    def supports_reasoning_effort(self) -> bool:
+        # extra.reasoning_effort is forwarded as the API's reasoning_effort
+        # parameter. Its levels differ per model; declare them in
+        # extra.reasoning_levels to have /effort check them.
+        return True
 
     @property
     def supports_structured_output(self) -> bool:
@@ -340,6 +348,11 @@ def _build_messages(messages: list[dict[str, Any]], system: str) -> list[dict[st
                                 "content": tr.get("content", ""),
                             }
                         )
+                    # Tool messages cannot carry images: send them in a user
+                    # message right after the turn's tool messages.
+                    followup = tool_images_followup_message(tool_results)
+                    if followup:
+                        api_messages.append(followup)
                 else:
                     # Build an OpenAI-compatible content array, preserving
                     # image_url blocks alongside text blocks.

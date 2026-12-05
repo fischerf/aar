@@ -46,6 +46,26 @@ All interactive transports (CLI, TUI, TUI Fixed) support the `/model` command:
 
 Switching is instant — the next turn uses the new provider. Conversation history is preserved because the internal event model is provider-agnostic.
 
+### Reasoning effort: `/effort`
+
+The same transports have `/effort` to show or change the active model's reasoning effort for
+the rest of the session:
+
+| Command | Effect |
+|---------|--------|
+| `/effort` | Show the current level and the levels this model offers |
+| `/effort xhigh` | Switch to a level (case-insensitive) |
+| `/effort off` / `/effort on` | Turn thinking off or on without a level |
+| `/effort default` | Drop the level, so the model's own default applies |
+
+Levels differ per model. For Ollama they come from the model itself (`/api/show`), e.g. Qwen4
+`off, low, medium, high, xhigh, max` (default `high`), Qwen3.8 `off, low, medium, xhigh`, and
+Gemma 4 only `off, on`; a model without thinking has none. For other providers declare them in
+the profile as `extra.reasoning_levels` (e.g. `["low", "medium", "high"]`); without that list any
+level is accepted unchecked. The level is stored as `extra.reasoning_effort` on a session copy of
+the active profile; `/model` brings back the new profile's own level. Providers that cannot take
+a level (Anthropic, Gemini, generic) say so.
+
 ### ACP
 
 ACP stdio already supports `set_session_model` — it now also resolves named provider keys from the config. ACP HTTP accepts `provider` in `POST /runs` to select a named key.
@@ -185,9 +205,13 @@ Enable reasoning extraction for models like `deepseek-r1`:
 ProviderConfig(name="ollama", model="deepseek-r1", extra={"supports_reasoning": True})
 ```
 
-Qwen3.8 also supports model-specific reasoning effort levels. Set `reasoning_effort` in
-`extra`; the Ollama adapter sends it as `options.reasoning_effort` on both regular and streaming
-`/api/chat` requests:
+Models with effort levels (Qwen3.8, Qwen4, …) take a default level as `reasoning_effort` in
+`extra`; `/effort` changes it during a session (see
+[Reasoning effort: `/effort`](#reasoning-effort-effort)). The Ollama adapter sends it as the
+`think` value (`"think": "low"` instead of `true`) on both regular and streaming `/api/chat`
+requests; Ollama ignores an `options.reasoning_effort`. `"off"` and `"on"` become `think: false`
+and `think: true`. Without a level, `think` is `true` when `supports_reasoning` is set and left
+out otherwise.
 
 ```python
 ProviderConfig(
@@ -195,20 +219,28 @@ ProviderConfig(
     model="qwen3.8:latest",
     extra={
         "supports_reasoning": True,
-        "reasoning_effort": "medium",  # "xhigh" (default), "medium", or "low"
+        # Qwen3.8: "off", "low", "medium" (model default), "xhigh"
+        "reasoning_effort": "low",
     },
 )
 ```
 
-When using `aar acp`, Qwen3.8 profiles expose the same values as a per-session **Reasoning
-effort** selector in the editor. Changing it affects the next prompt and does not modify the
-configuration file.
+Which levels a model has, and its default, comes from Ollama (`/api/show`); `/effort` lists them.
+
+When using `aar acp`, Ollama profiles that set `reasoning_effort` (and every `qwen3.8` profile)
+show a per-session **Reasoning effort** selector in the editor, with the fixed choices `xhigh`,
+`medium` and `low`. Changing it affects the next prompt and does not modify the configuration
+file.
 
 Enable vision for models with a vision encoder (see [Multimodal input](development.md#multimodal-input-images-audio-video)):
 
 ```python
 ProviderConfig(name="ollama", model="qwen2.5vl:7b", extra={"supports_vision": True})
 ```
+
+Ollama assumes vision unless `"supports_vision": false` is set. Set it for
+text-only models: images that tools return (an MCP `screenshot`) are otherwise
+sent to them too ([MCP images](mcp.md#images)).
 
 Audio note: Gemma 4 supports audio at the model level, but Ollama's API does not yet expose audio input (as of v0.20). Audio blocks attached via `@file` will be dropped with a warning. The framework types are ready for when Ollama adds support.
 

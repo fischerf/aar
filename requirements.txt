@@ -74,13 +74,15 @@ cffi==2.1.1
 pycparser==3.11
 
 # -- ACP integration --
-agent-client-protocol==0.12.1
+agent-client-protocol==1.1.0
 
 # -- Shared transitive --
 packaging==26.3
 
 # -- Windows --
 pywin32==312
+uiautomation==2.0.29 ; sys_platform == "win32"
+comtypes==1.5.0 ; sys_platform == "win32"
 
 # -- Dev --
 pytest==9.1.1

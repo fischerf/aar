@@ -37,6 +37,8 @@ from agent.core.session import (
     Session,
     compact_to_token_budget,
     estimate_token_count,
+    prune_tool_result_images,
+    strip_tool_result_images,
     trim_to_token_budget,
     truncate_old_tool_results,
 )
@@ -115,7 +117,11 @@ async def run_loop(
                         from agent.core.compaction.compaction import compact_session
 
                         result = await compact_session(
-                            session, provider, _ctx_window, config.compaction
+                            session,
+                            provider,
+                            _ctx_window,
+                            config.compaction,
+                            emit=lambda e: emit(session, on_event, e),
                         )
                         if result:
                             messages = session.to_messages()
@@ -141,6 +147,11 @@ async def run_loop(
                     keep_recent=config.compaction.truncate_keep_recent,
                     max_chars=config.compaction.truncate_max_chars,
                 )
+
+            # Tool-result images only go to a model that can see them; the
+            # others get the text placeholder plus a note.
+            if not provider.supports_vision:
+                messages = strip_tool_result_images(messages)
 
             # Emit a context-window fill event so the UI can show a live indicator.
             # Fired unconditionally when a context window is configured so the bar
@@ -387,6 +398,8 @@ async def run_loop(
 
                 for tr in results:
                     emit(session, on_event, tr)
+                if any(tr.images for tr in results):
+                    prune_tool_result_images(session.events, config.tools.keep_recent_images)
 
                 # --- Guardrail: bash→acp_terminal pivot hint ---
                 hint = guardrails.observe_tool_results(
@@ -447,8 +460,9 @@ async def run_loop(
                 )
                 continue
 
+            reasoning = "".join(rb.content for rb in response.reasoning)
             if stop == StopReason.END_TURN and guardrails.should_continue_after_premature_end(
-                session, response.content
+                session, response.content, reasoning
             ):
                 log.info(
                     "Premature end_turn detected at step %d — injecting continuation",
@@ -458,7 +472,7 @@ async def run_loop(
                 append_internal_user_message(
                     session,
                     on_event,
-                    guardrails.premature_end_followup(),
+                    guardrails.premature_end_followup(guardrails.has_recent_failures(session)),
                     reason="premature_end_recovery",
                 )
                 continue

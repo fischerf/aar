@@ -11,14 +11,12 @@ Usage:
 
 from __future__ import annotations
 
-import asyncio
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 import pytest
-import pytest_asyncio
 
 # Make web_client importable
 sys.path.insert(0, str(Path(__file__).parent))

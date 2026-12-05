@@ -94,6 +94,7 @@ class EventType(str, Enum):
     PROVIDER_SWITCH = "provider_switch"
     CONTEXT_WINDOW = "context_window"
     SUBAGENT = "subagent"
+    COMPACTION = "compaction"
 
 
 class StopReason(str, Enum):
@@ -174,6 +175,10 @@ class ToolResult(Event):
     output: str = ""
     is_error: bool = False
     duration_ms: float = 0.0
+    # Images the tool returned (``data:`` URIs). ``output`` always carries a
+    # text placeholder for each, so a model without vision still sees one.
+    # Only the ``tools.keep_recent_images`` most recent results keep their data.
+    images: list[ImageURLBlock] = Field(default_factory=list)
 
 
 class ReasoningBlock(Event):
@@ -245,6 +250,28 @@ class ContextWindowEvent(Event):
     strategy: str = ""  # "sliding_window" | "compact" | "summarize" | "none"
 
 
+class CompactionEvent(Event):
+    """Emitted around an LLM summary of earlier messages (context compaction).
+
+    One compaction sends ``in_progress`` and then exactly one terminal status:
+    ``completed``, ``failed`` or ``cancelled``. All events of one compaction
+    share ``compaction_id``; the summary message that replaces the older events
+    carries the same id in ``data["compaction_id"]``.
+    """
+
+    type: EventType = EventType.COMPACTION
+    compaction_id: str = ""
+    status: str = ""  # "in_progress" | "completed" | "failed" | "cancelled"
+    trigger: str = "auto"  # "auto" (context nearly full) | "manual" (/compact)
+    tokens_before: int = 0  # estimated context tokens before compaction
+    tokens_after: int = 0  # estimated context tokens after (completed only)
+    context_window: int = 0  # the model's context window, 0 when unknown
+    events_removed: int = 0
+    messages_summarized: int = 0  # provider messages that went into the summary
+    summary: str = ""  # completed only
+    error: str = ""  # failed only
+
+
 # Union type for type-safe event handling
 AnyEvent = (
     UserMessage
@@ -259,6 +286,7 @@ AnyEvent = (
     | ProviderSwitchEvent
     | ContextWindowEvent
     | SubAgentEvent
+    | CompactionEvent
 )
 
 EVENT_TYPE_MAP: dict[EventType, type[Event]] = {
@@ -274,6 +302,7 @@ EVENT_TYPE_MAP: dict[EventType, type[Event]] = {
     EventType.PROVIDER_SWITCH: ProviderSwitchEvent,
     EventType.CONTEXT_WINDOW: ContextWindowEvent,
     EventType.SUBAGENT: SubAgentEvent,
+    EventType.COMPACTION: CompactionEvent,
 }
 
 
