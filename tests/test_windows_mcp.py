@@ -28,6 +28,7 @@ from windows_mcp.core import (
     ensure_fresh,
     escape_for_typing,
     find_window,
+    free_area,
     hex_color,
     interpolate,
     intersect,
@@ -444,6 +445,15 @@ def test_interpolate_fills_gaps_for_freehand_strokes():
     assert (40, 0) in path
     gaps = [max(abs(b[0] - a[0]), abs(b[1] - a[1])) for a, b in itertools.pairwise(path)]
     assert max(gaps) <= 10 and len(path) == 7
+
+
+def test_free_area_beside_a_chat_window():
+    work = (0, 0, 1920, 1040)
+    chat = [(1500, 380, 1900, 1020)]  # always-on-top chat bottom right
+    assert free_area(work, chat) == (0, 0, 1500, 1040)  # left of it is the largest part
+    assert free_area(work, [(0, 0, 1700, 1040)]) is None  # 220 px left over: too small
+    top_bar = [(0, 0, 1920, 300)]
+    assert free_area(work, top_bar) == (0, 300, 1920, 1040)
 
 
 def test_intersect():
