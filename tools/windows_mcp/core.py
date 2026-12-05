@@ -618,6 +618,435 @@ def interpolate(path: list[tuple[int, int]], step: int = 8) -> list[tuple[int, i
     return out
 
 
+def intersect(
+    a: tuple[int, int, int, int], b: tuple[int, int, int, int]
+) -> tuple[int, int, int, int] | None:
+    """Overlap of two screen rectangles ``(left, top, right, bottom)``, or ``None``."""
+    r = (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+    return r if r[2] > r[0] and r[3] > r[1] else None
+
+
+# ---------------------------------------------------------------------------
+# Colours (paint_draw, color_map)
+# ---------------------------------------------------------------------------
+
+# Names a model may use for a colour (English, German, Chinese). The first block
+# also names what color_map reports, so it is kept short and distinct.
+_REPORT_COLORS: dict[str, tuple[int, int, int]] = {
+    "black": (0, 0, 0),
+    "dark gray": (64, 64, 64),
+    "gray": (128, 128, 128),
+    "light gray": (192, 192, 192),
+    "white": (255, 255, 255),
+    "dark red": (139, 0, 0),
+    "red": (220, 30, 30),
+    "pink": (255, 150, 190),
+    "orange": (255, 140, 0),
+    "yellow": (255, 230, 0),
+    "beige": (240, 225, 180),
+    "brown": (140, 80, 30),
+    "dark green": (0, 100, 30),
+    "green": (40, 170, 60),
+    "light green": (150, 230, 120),
+    "turquoise": (0, 180, 200),
+    "light blue": (150, 210, 240),
+    "blue": (30, 90, 230),
+    "dark blue": (10, 20, 120),
+    "dark purple": (50, 25, 85),
+    "purple": (130, 40, 160),
+    "violet": (180, 130, 230),
+}
+_MORE_COLORS: dict[str, tuple[int, int, int]] = {
+    "gold": (255, 195, 15),
+    "light yellow": (255, 245, 170),
+    "dark orange": (240, 100, 0),
+    "salmon": (250, 128, 114),
+    "peach": (255, 200, 160),
+    "sky blue": (135, 206, 235),
+    "navy": (0, 30, 90),
+    "cyan": (0, 230, 240),
+    "teal": (0, 128, 128),
+    "lime": (180, 230, 30),
+    "olive": (128, 128, 0),
+    "magenta": (255, 0, 255),
+    "lavender": (200, 190, 230),
+    "sand": (225, 200, 140),
+    "silver": (192, 192, 192),
+    "grey": (128, 128, 128),
+    "dark grey": (64, 64, 64),
+    "light grey": (192, 192, 192),
+    "rose": (255, 102, 160),
+}
+_COLOR_ALIASES: dict[str, str] = {
+    # German
+    "schwarz": "black",
+    "weiß": "white",
+    "weiss": "white",
+    "grau": "gray",
+    "hellgrau": "light gray",
+    "dunkelgrau": "dark gray",
+    "rot": "red",
+    "dunkelrot": "dark red",
+    "rosa": "pink",
+    "gelb": "yellow",
+    "hellgelb": "light yellow",
+    "dunkelorange": "dark orange",
+    "braun": "brown",
+    "grün": "green",
+    "gruen": "green",
+    "dunkelgrün": "dark green",
+    "dunkelgruen": "dark green",
+    "hellgrün": "light green",
+    "hellgruen": "light green",
+    "türkis": "turquoise",
+    "tuerkis": "turquoise",
+    "hellblau": "light blue",
+    "himmelblau": "sky blue",
+    "blau": "blue",
+    "dunkelblau": "dark blue",
+    "marineblau": "navy",
+    "lila": "purple",
+    "violett": "violet",
+    "silber": "silver",
+    "lachs": "salmon",
+    "pfirsich": "peach",
+    "sandfarben": "sand",
+    # Chinese
+    "黑": "black",
+    "黑色": "black",
+    "白": "white",
+    "白色": "white",
+    "灰": "gray",
+    "灰色": "gray",
+    "红": "red",
+    "红色": "red",
+    "粉": "pink",
+    "粉色": "pink",
+    "橙": "orange",
+    "橙色": "orange",
+    "黄": "yellow",
+    "黄色": "yellow",
+    "金": "gold",
+    "金色": "gold",
+    "棕": "brown",
+    "棕色": "brown",
+    "绿": "green",
+    "绿色": "green",
+    "深绿": "dark green",
+    "浅绿": "light green",
+    "蓝": "blue",
+    "蓝色": "blue",
+    "天蓝": "sky blue",
+    "天蓝色": "sky blue",
+    "浅蓝": "light blue",
+    "深蓝": "dark blue",
+    "紫": "purple",
+    "紫色": "purple",
+    "青": "turquoise",
+    "米色": "beige",
+}
+_HEX = re.compile(r"^#?([0-9a-f]{6}|[0-9a-f]{3})$", re.IGNORECASE)
+_RGB = re.compile(r"^rgb\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$", re.IGNORECASE)
+
+
+def parse_color(value: Any) -> tuple[int, int, int]:
+    """``"#ff8800"``, ``"f80"``, ``"rgb(255,136,0)"``, ``[255,136,0]`` or a name
+    (English, German, Chinese; ``darkblue`` = ``dark blue``) -> RGB."""
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        try:
+            rgb = tuple(int(c) for c in value)
+        except (TypeError, ValueError):
+            rgb = ()
+        if len(rgb) == 3 and all(0 <= c <= 255 for c in rgb):
+            return rgb  # type: ignore[return-value]
+    s = str(value).strip().lower()
+    if m := _HEX.match(s):
+        h = m.group(1)
+        h = "".join(c * 2 for c in h) if len(h) == 3 else h
+        return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    if m := _RGB.match(s):
+        rgb = tuple(int(g) for g in m.groups())
+        if all(0 <= c <= 255 for c in rgb):
+            return rgb  # type: ignore[return-value]
+    name = " ".join(s.replace("-", " ").replace("_", " ").split())
+    name = _COLOR_ALIASES.get(name, name)
+    for table in (_REPORT_COLORS, _MORE_COLORS):
+        if name in table:
+            return table[name]
+        squeezed = name.replace(" ", "")
+        for key, rgb in table.items():
+            if key.replace(" ", "") == squeezed:
+                return rgb
+    raise WinMcpError(
+        f"Unknown colour {value!r}. Use a hex code like '#ff8800' or a name such as "
+        "red, orange, yellow, gold, green, blue, light blue, dark blue, purple, pink, "
+        "brown, black, white, gray."
+    )
+
+
+def hex_color(rgb: tuple[int, int, int]) -> str:
+    return "{:02X}{:02X}{:02X}".format(*rgb)
+
+
+def _distance(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
+    """Perceptual-ish RGB distance ("redmean")."""
+    rm = (a[0] + b[0]) / 2
+    dr, dg, db = a[0] - b[0], a[1] - b[1], a[2] - b[2]
+    return (2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db
+
+
+def color_name(rgb: tuple[int, int, int]) -> str:
+    """The nearest of the names color_map reports."""
+    return min(_REPORT_COLORS, key=lambda n: _distance(_REPORT_COLORS[n], rgb))
+
+
+def color_map(width: int, height: int, bgra: bytes, columns: int = 12, rows: int = 8) -> str:
+    """Describe a picture as a grid of colour names, for models that cannot see images.
+
+    Each cell shows its most frequent colour as a letter; the legend gives the
+    letters' names and share of the whole picture.
+    """
+    columns, rows = max(1, min(columns, 40)), max(1, min(rows, 30))
+    if width <= 0 or height <= 0:
+        raise WinMcpError("The picture is empty.")
+    cache: dict[tuple[int, int, int], str] = {}
+    total: dict[str, int] = {}
+    cells: list[list[str]] = []
+    for r in range(rows):
+        y0, y1 = r * height // rows, max(r * height // rows + 1, (r + 1) * height // rows)
+        line = []
+        for c in range(columns):
+            x0, x1 = c * width // columns, max(c * width // columns + 1, (c + 1) * width // columns)
+            sy, sx = max(1, (y1 - y0) // 6), max(1, (x1 - x0) // 6)
+            counts: dict[str, int] = {}
+            for y in range(y0, min(y1, height), sy):
+                base = y * width * 4
+                for x in range(x0, min(x1, width), sx):
+                    i = base + x * 4
+                    rgb = (bgra[i + 2], bgra[i + 1], bgra[i])
+                    name = cache.get(rgb)
+                    if name is None:
+                        name = cache[rgb] = color_name(rgb)
+                    counts[name] = counts.get(name, 0) + 1
+            for name, n in counts.items():
+                total[name] = total.get(name, 0) + n
+            line.append(max(counts, key=lambda n: counts[n]) if counts else "white")
+        cells.append(line)
+    ranked = sorted(total, key=lambda n: -total[n])
+    letters = {name: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i] for i, name in enumerate(ranked[:26])}
+    all_px = sum(total.values()) or 1
+    grid = "\n".join(" ".join(letters.get(n, "?") for n in line) for line in cells)
+    legend = ", ".join(f"{letters[n]} = {n} {round(100 * total[n] / all_px)}%" for n in ranked[:26])
+    return (
+        f"Colours in {columns} columns (left to right) x {rows} rows (top to bottom):\n"
+        f"{grid}\n{legend}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Shapes for paint_draw
+# ---------------------------------------------------------------------------
+
+SHAPE_KINDS = ("rectangle", "oval", "circle", "triangle", "line", "brush", "fill")
+_SHAPE_ALIASES = {
+    "rect": "rectangle",
+    "square": "rectangle",
+    "box": "rectangle",
+    "ellipse": "oval",
+    "stroke": "brush",
+    "freehand": "brush",
+    "path": "brush",
+    "pencil": "brush",
+    "curve": "brush",
+    "polyline": "brush",
+    "bucket": "fill",
+    "flood": "fill",
+    "flood_fill": "fill",
+    "rechteck": "rectangle",
+    "kreis": "circle",
+    "dreieck": "triangle",
+    "linie": "line",
+    "pinsel": "brush",
+    "füllen": "fill",
+}
+SHAPES_HELP = (
+    "Each shape is an object with 'shape' and 'color' (name or '#rrggbb'); positions "
+    "are fractions of the picture (x 0 = left .. 1 = right, y 0 = top .. 1 = bottom). "
+    "rectangle / oval / triangle: 'from' and 'to' corners, filled unless 'fill': false "
+    "('fill' may also name a second colour for the inside; a triangle points up). "
+    "circle: 'center' [x, y] and 'radius' (fraction of the picture height). "
+    "line: 'from', 'to'. brush: 'points' [[x, y], ...] (freehand). "
+    "fill: 'at' [x, y] floods the area there like the paint bucket."
+)
+
+
+@dataclass
+class Shape:
+    kind: str
+    points: list[tuple[float, float]]
+    color: tuple[int, int, int]
+    fill: tuple[int, int, int] | None = None  # inside colour of a closed shape
+
+
+def _point(value: Any, what: str) -> tuple[float, float]:
+    pts = parse_points([value]) if not isinstance(value, str) else parse_points(value)
+    if len(pts) != 1:
+        raise WinMcpError(f"{what} must be one position [x, y].")
+    x, y = pts[0]
+    if not (-0.02 <= x <= 1.02 and -0.02 <= y <= 1.02):
+        raise WinMcpError(f"{what} [{x:g}, {y:g}] is outside 0..1. {POINT_HELP}")
+    return (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
+
+
+def parse_shapes(shapes: Any, aspect: float = 1.0) -> list[Shape]:
+    """Validate paint_draw's shapes. *aspect* = picture width / height (for circles)."""
+    if isinstance(shapes, str):
+        try:
+            shapes = json.loads(shapes)
+        except ValueError:
+            raise WinMcpError(f"shapes must be a list of objects. {SHAPES_HELP}") from None
+    if isinstance(shapes, dict):
+        shapes = [shapes]
+    if not isinstance(shapes, list) or not shapes:
+        raise WinMcpError(f"shapes must be a non-empty list. {SHAPES_HELP}")
+    out: list[Shape] = []
+    for n, spec in enumerate(shapes, 1):
+        if not isinstance(spec, dict):
+            raise WinMcpError(f"Shape {n} is not an object. {SHAPES_HELP}")
+        raw = str(spec.get("shape") or spec.get("type") or spec.get("kind") or "").strip().lower()
+        kind = _SHAPE_ALIASES.get(raw, raw)
+        if kind not in SHAPE_KINDS:
+            raise WinMcpError(
+                f"Shape {n}: unknown shape {raw!r}; use one of {', '.join(SHAPE_KINDS)}."
+            )
+        try:
+            color = parse_color(spec.get("color") or spec.get("colour") or "black")
+            fill_spec = spec.get("fill", True)
+            fill: tuple[int, int, int] | None = None
+            if kind in ("rectangle", "oval", "circle", "triangle"):
+                if fill_spec is True or (
+                    isinstance(fill_spec, str) and fill_spec.lower() in ("true", "yes", "solid", "")
+                ):
+                    fill = color
+                elif fill_spec not in (False, None) and str(fill_spec).lower() not in (
+                    "false",
+                    "no",
+                    "none",
+                ):
+                    fill = parse_color(fill_spec)
+            if kind == "circle":
+                cx, cy = _point(spec.get("center") or spec.get("at"), "center")
+                r = float(spec.get("radius") or 0)
+                if not 0 < r <= 1:
+                    raise WinMcpError("radius must be a fraction of the picture height, e.g. 0.1.")
+                rx = r / max(aspect, 0.01)
+                points = [
+                    (max(0.0, cx - rx), max(0.0, cy - r)),
+                    (min(1.0, cx + rx), min(1.0, cy + r)),
+                ]
+            elif kind == "fill":
+                points = [_point(spec.get("at") or spec.get("point") or spec.get("from"), "at")]
+            elif kind == "brush":
+                pts = spec.get("points")
+                if pts is None and "from" in spec:
+                    pts = [spec.get("from"), spec.get("to")]
+                points = [_point(p, "point") for p in parse_points(pts)]
+                if len(points) < 2:
+                    raise WinMcpError("brush needs at least two points.")
+            else:
+                start = spec.get("from") or spec.get("start")
+                end = spec.get("to") or spec.get("end")
+                if (start is None or end is None) and isinstance(spec.get("points"), list):
+                    pts = parse_points(spec["points"])
+                    if len(pts) == 2:
+                        start, end = list(pts[0]), list(pts[1])
+                if start is None or end is None:
+                    raise WinMcpError(f"{kind} needs 'from' and 'to' positions.")
+                points = [_point(start, "from"), _point(end, "to")]
+        except WinMcpError as exc:
+            raise WinMcpError(f"Shape {n} ({kind}): {exc}") from None
+        except (TypeError, ValueError):
+            raise WinMcpError(f"Shape {n} ({kind}) has a malformed value. {SHAPES_HELP}") from None
+        out.append(Shape(kind, points, color, fill))
+    return out
+
+
+def canvas_handles(rect: tuple[int, int, int, int]) -> list[tuple[int, int]]:
+    """Where a paint program puts the resize handles of its canvas: corners and the
+    middle of each edge."""
+    left, top, right, bottom = rect
+    r, b = right - 1, bottom - 1
+    mx, my = (left + r) // 2, (top + b) // 2
+    return [(left, top), (mx, top), (r, top), (left, my), (r, my), (left, b), (mx, b), (r, b)]
+
+
+def plan_strokes(
+    kind: str,
+    path: list[tuple[int, int]],
+    rect: tuple[int, int, int, int],
+    radius: int = 24,
+    overshoot: int = 6,
+) -> list[list[tuple[int, int]]]:
+    """Mouse paths that draw *path* on a canvas at screen *rect* without touching
+    its resize handles.
+
+    A drag that starts near a handle resizes the canvas instead of drawing, so
+    every drag starts at a safe point: the other end, the other diagonal of a
+    rectangle, or - for a rectangle across whole corners - two halves that start
+    on an edge between the handles. Ends on the border are pushed a little
+    outside so the shape covers the edge (the program clips it).
+    """
+    left, top, right, bottom = rect
+    handles = canvas_handles(rect)
+
+    def unsafe(p: tuple[int, int]) -> bool:
+        return any((p[0] - h[0]) ** 2 + (p[1] - h[1]) ** 2 < radius * radius for h in handles)
+
+    def outward(p: tuple[int, int]) -> tuple[int, int]:
+        x, y = p
+        if x <= left:
+            x = left - overshoot
+        elif x >= right - 1:
+            x = right - 1 + overshoot
+        if y <= top:
+            y = top - overshoot
+        elif y >= bottom - 1:
+            y = bottom - 1 + overshoot
+        return (x, y)
+
+    def nudge(p: tuple[int, int]) -> tuple[int, int]:
+        """Move *p* towards the canvas centre until it is clear of the handles."""
+        cx, cy = (left + right) // 2, (top + bottom) // 2
+        x, y = float(p[0]), float(p[1])
+        dist = max(1.0, ((cx - x) ** 2 + (cy - y) ** 2) ** 0.5)
+        for _ in range(int(dist // 2)):
+            if not unsafe((round(x), round(y))):
+                break
+            x += 2 * (cx - x) / dist
+            y += 2 * (cy - y) / dist
+        return (round(x), round(y))
+
+    if kind == "brush" or len(path) > 2:
+        start = path[0] if not unsafe(path[0]) else nudge(path[0])
+        return [[start, *path[1:]]]
+    a, b = path[0], path[-1]
+    tries = [(a, b), (b, a)]
+    if kind == "rectangle":
+        tries += [((b[0], a[1]), (a[0], b[1])), ((a[0], b[1]), (b[0], a[1]))]
+    for s, e in tries:
+        if not unsafe(s):
+            return [[s, outward(e)]]
+    if kind == "rectangle":
+        x0, x1 = sorted((a[0], b[0]))
+        y0, y1 = sorted((a[1], b[1]))
+        for t in (0.25, 0.75, 0.375, 0.625, 0.125, 0.875):
+            xs = round(x0 + (x1 - x0) * t)
+            for ys, yo in ((y0, y1), (y1, y0)):
+                if not unsafe((xs, ys)):
+                    return [[(xs, ys), outward((x0, yo))], [(xs, ys), outward((x1, yo))]]
+    return [[nudge(a), outward(b)]]
+
+
 def encode_png(width: int, height: int, bgra: bytes) -> bytes:
     """Encode top-down 32-bit BGRA pixels as an RGB PNG (stdlib only)."""
     n = width * height

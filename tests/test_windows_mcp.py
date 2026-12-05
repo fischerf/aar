@@ -19,22 +19,30 @@ from windows_mcp.core import (
     Snapshot,
     WindowInfo,
     WinMcpError,
+    canvas_handles,
     clean_document_text,
     clean_text,
+    color_map,
+    color_name,
     encode_png,
     ensure_fresh,
     escape_for_typing,
     find_window,
+    hex_color,
     interpolate,
+    intersect,
     load_gate,
     looks_like_path,
     lookup_id,
     match_selector,
     page,
+    parse_color,
     parse_element,
     parse_handle,
     parse_points,
+    parse_shapes,
     pick_start_app,
+    plan_strokes,
     render_tree,
     resolve_program,
     to_pixels,
@@ -438,11 +446,172 @@ def test_interpolate_fills_gaps_for_freehand_strokes():
     assert max(gaps) <= 10 and len(path) == 7
 
 
+def test_intersect():
+    assert intersect((0, 0, 10, 10), (5, 5, 20, 20)) == (5, 5, 10, 10)
+    assert intersect((0, 0, 10, 10), (10, 0, 20, 10)) is None  # touching is not overlapping
+
+
+# ---------------------------------------------------------------------------
+# Colours and shapes (paint_draw, color_map)
+# ---------------------------------------------------------------------------
+
+
+def test_parse_color_accepts_hex_rgb_and_names_in_three_languages():
+    assert parse_color("#FF8800") == parse_color("ff8800") == parse_color("f80") == (255, 136, 0)
+    assert parse_color("rgb(1, 2, 3)") == parse_color([1, 2, 3]) == (1, 2, 3)
+    assert parse_color("Dark Blue") == parse_color("darkblue") == parse_color("dunkelblau")
+    assert parse_color("himmelblau") == parse_color("sky-blue") == parse_color("天蓝")
+    assert parse_color("Weiß") == (255, 255, 255)
+    assert hex_color((255, 136, 0)) == "FF8800"
+    for bad in ("sunsetish", "#12345", [1, 2, 300], "rgb(1,2)"):
+        with pytest.raises(WinMcpError, match="Unknown colour"):
+            parse_color(bad)
+
+
+def test_color_name_picks_the_nearest_report_colour():
+    assert color_name((250, 250, 250)) == "white"
+    assert color_name((255, 120, 10)) == "orange"
+    assert color_name((20, 50, 110)) == "dark blue"
+    assert color_name((250, 230, 30)) == "yellow"
+
+
+def _bgra(width, height, pixel):
+    """Top-down BGRA bytes from pixel(x, y) -> (r, g, b)."""
+    out = bytearray()
+    for y in range(height):
+        for x in range(width):
+            r, g, b = pixel(x, y)
+            out += bytes((b, g, r, 255))
+    return bytes(out)
+
+
+def test_color_map_shows_where_the_colours_are():
+    # Sky blue above, dark blue sea below, a yellow sun in the middle of the horizon.
+    def pixel(x, y):
+        if (x - 60) ** 2 + (y - 40) ** 2 < 22**2:
+            return (255, 230, 0)
+        return (150, 210, 240) if y < 40 else (10, 20, 120)
+
+    text = color_map(120, 80, _bgra(120, 80, pixel), columns=6, rows=4)
+    head, *grid, legend = text.splitlines()
+    assert "6 columns" in head and "4 rows" in head
+    letters = dict(part.split(" = ") for part in legend.split(", "))
+    name = {k: v.rsplit(" ", 1)[0] for k, v in letters.items()}
+    sky, sea = grid[0].split(), grid[3].split()
+    assert {name[c] for c in sky} == {"light blue"}
+    assert {name[c] for c in sea} == {"dark blue"}
+    assert "yellow" in {name[c] for c in grid[1].split() + grid[2].split()}
+    assert legend.startswith("A = ")  # most frequent first, with a share
+    assert legend.split(", ")[0].endswith("%")
+
+
+def test_parse_shapes_accepts_what_models_send():
+    shapes = parse_shapes(
+        [
+            {"shape": "rectangle", "from": [0, 0], "to": [1, 0.6], "color": "skyblue"},
+            {"type": "Kreis", "center": [0.5, 0.6], "radius": 0.1, "color": "#ffcc00"},
+            {"shape": "oval", "from": [0.1, 0.1], "to": [0.2, 0.2], "color": "red", "fill": False},
+            {
+                "shape": "triangle",
+                "points": [[0.2, 0.5], [0.4, 0.3]],
+                "color": "brown",
+                "fill": "green",
+            },
+            {"shape": "stroke", "points": [[0, 0.9], [0.5, 0.95], [1, 0.9]], "color": "white"},
+            {"shape": "fill", "at": [0.5, 0.5], "colour": "blau"},
+            {"shape": "line", "start": [0, 1], "end": [1, 0]},
+        ],
+        aspect=2.0,
+    )
+    rect, circle, oval, tri, brush, fill, line = shapes
+    assert rect.kind == "rectangle" and rect.fill == rect.color  # filled by default
+    assert circle.kind == "circle"
+    # radius 0.1 of the height = 0.05 of a picture twice as wide as high
+    (x0, y0), (x1, y1) = circle.points
+    assert (round(x0, 3), round(y0, 3), round(x1, 3), round(y1, 3)) == (0.45, 0.5, 0.55, 0.7)
+    assert oval.fill is None
+    assert tri.points == [(0.2, 0.5), (0.4, 0.3)] and tri.fill == parse_color("green")
+    assert brush.kind == "brush" and len(brush.points) == 3
+    assert fill.points == [(0.5, 0.5)] and fill.color == parse_color("blue")
+    assert line.color == (0, 0, 0) and line.fill is None
+    assert parse_shapes('[{"shape": "rect", "from": [0,0], "to": [1,1], "color": "red"}]')
+
+
+def test_parse_shapes_refuses_with_a_useful_message():
+    cases = [
+        ([], "non-empty list"),
+        ([{"shape": "spiral", "color": "red"}], "unknown shape 'spiral'"),
+        ([{"shape": "rectangle", "from": [0, 0], "color": "red"}], "needs 'from' and 'to'"),
+        ([{"shape": "circle", "center": [0.5, 0.5], "radius": 5}], "radius"),
+        ([{"shape": "line", "from": [0, 0], "to": [120, 40]}], "outside 0..1"),
+        ([{"shape": "brush", "points": [[0.1, 0.1]]}], "at least two points"),
+        ([{"shape": "oval", "from": [0, 0], "to": [1, 1], "color": "sunsetish"}], "colour"),
+    ]
+    for shapes, message in cases:
+        with pytest.raises(WinMcpError, match=message):
+            parse_shapes(shapes)
+    with pytest.raises(WinMcpError, match="Shape 2"):
+        parse_shapes([{"shape": "fill", "at": [0, 0]}, {"shape": "nope"}])
+
+
+RECT = (100, 100, 501, 301)  # canvas on screen: 401 x 201 px, handles at x 100/300/500
+
+
+def _near_handle(p, radius=24):
+    return any((p[0] - h[0]) ** 2 + (p[1] - h[1]) ** 2 < radius**2 for h in canvas_handles(RECT))
+
+
+def test_canvas_handles_are_corners_and_edge_middles():
+    assert canvas_handles(RECT) == [
+        (100, 100),
+        (300, 100),
+        (500, 100),
+        (100, 200),
+        (500, 200),
+        (100, 300),
+        (300, 300),
+        (500, 300),
+    ]
+
+
+def test_plan_strokes_never_starts_on_a_resize_handle():
+    # A sky band across the whole width: both left corners and both right corners are
+    # handles, so it starts at its lower edge (inside) and ends beyond the top corner.
+    (stroke,) = plan_strokes("rectangle", [(100, 100), (500, 160)], RECT)
+    assert not _near_handle(stroke[0])
+    assert stroke[0][1] == 160 and stroke[-1][1] < 100  # end pushed outside: covers the edge
+
+    # The whole picture: two halves that start on the top edge between the handles.
+    halves = plan_strokes("rectangle", [(100, 100), (500, 300)], RECT)
+    assert len(halves) == 2
+    for start, end in halves:
+        assert not _near_handle(start) and start[1] == 100
+        assert end[1] > 300  # beyond the bottom edge
+    assert {halves[0][1][0] < 100, halves[1][1][0] > 500} == {True}
+
+    # An oval from corner to corner cannot be split: its start moves inwards instead.
+    (stroke,) = plan_strokes("oval", [(100, 100), (500, 300)], RECT)
+    assert not _near_handle(stroke[0]) and stroke[-1] == (506, 306)
+
+    # Nothing near a handle: unchanged.
+    assert plan_strokes("line", [(150, 150), (250, 250)], RECT) == [[(150, 150), (250, 250)]]
+    # A freehand stroke keeps its points, only a dangerous start moves.
+    brush = plan_strokes("brush", [(300, 100), (320, 120), (340, 140)], RECT)[0]
+    assert not _near_handle(brush[0]) and brush[1:] == [(320, 120), (340, 140)]
+
+
 # ---------------------------------------------------------------------------
 # Server (any OS: the UI Automation backend is replaced by tests/windows_mcp_fake.py)
 # ---------------------------------------------------------------------------
 
-READ_ONLY = {"list_windows", "focus_window", "get_ui_tree", "read_text", "screenshot"}
+READ_ONLY = {
+    "list_windows",
+    "focus_window",
+    "get_ui_tree",
+    "read_text",
+    "screenshot",
+    "color_map",
+}
 CHANGING = {
     "launch_app",
     "close_window",
@@ -451,6 +620,7 @@ CHANGING = {
     "send_keys",
     "click_at",
     "drag",
+    "paint_draw",
 }
 REPO = Path(__file__).resolve().parents[1]
 
@@ -489,7 +659,7 @@ def _check_annotations(tools):
     for name in CHANGING:
         a = tools[name].annotations
         assert a.readOnlyHint is False, name
-        assert a.destructiveHint is (name != "launch_app"), name
+        assert a.destructiveHint is (name not in ("launch_app", "paint_draw")), name
         assert a.title, name
 
 
@@ -583,6 +753,8 @@ async def test_server_switched_off_refuses_every_tool(gated):
         "drag": {"window": "Notepad", "points": [[0, 0], [1, 1]]},
         "read_text": {"window": "Notepad"},
         "screenshot": {"window": "Notepad"},
+        "color_map": {"window": "Notepad"},
+        "paint_draw": {"shapes": [{"shape": "fill", "at": [0.5, 0.5], "color": "red"}]},
     }
     assert set(calls) == READ_ONLY | CHANGING  # a new tool must be gated too
     # No gate file yet (the host is gone or has not written it): off.
@@ -667,7 +839,7 @@ async def test_aar_asks_before_desktop_changes_over_stdio():
     )
     async with MCPBridge([cfg]) as bridge:
         registry = ToolRegistry()
-        assert await bridge.register_all(registry) == 12
+        assert await bridge.register_all(registry) == 14
         # The server's instructions reach the system prompt as a tool guideline.
         (guideline,) = registry.get_prompt_guidelines()
         assert guideline.startswith("MCP server 'windows': These tools control")
