@@ -69,7 +69,7 @@ config = AgentConfig(
         enabled=False,                             # True triggers an extra LLM summarisation call when context fills up
         reserve_tokens=16_384,                     # tokens reserved for the next response
         keep_recent_tokens=20_000,                 # tokens of recent context to preserve verbatim
-        truncate_old_results=True,                 # truncate large tool outputs in older messages before summarisation
+        truncate_old_results=False,                # True truncates large tool outputs in older messages; breaks the prompt/KV cache each step
         truncate_keep_recent=6,                    # number of recent tool results never truncated
         truncate_max_chars=500,                    # cap on truncated output length
     ),

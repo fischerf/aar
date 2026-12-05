@@ -3,14 +3,22 @@
 
 Usage:
     python scripts/analyze_tokens.py [path/to/session.jsonl]
+    python scripts/analyze_tokens.py .agent/sessions          # summary of all sessions
+    python scripts/analyze_tokens.py .agent/sessions --per-session
     python scripts/analyze_tokens.py              # auto-finds latest session
 
 What it shows
 -------------
+For a folder: one summary over all sessions (time span, tokens, cache,
+tool calls, errors, share per session); --per-session adds each full report.
+
+For a single session:
 - Per-step actual input/output/cache tokens from ProviderMeta events
 - Estimated size of each message component at every step boundary
 - Context growth delta between steps with component attribution
 - Top token waste contributors ranked by cost
+- For local servers (Ollama) that cache the prompt prefix implicitly and
+  report no cache counters: KV-cache hits/misses inferred from timing
 - Optionally uses Anthropic count_tokens API for exact system/tools measurement
   (pass --exact; needs ANTHROPIC_API_KEY and the default provider to be Anthropic)
 
@@ -31,6 +39,8 @@ import argparse
 import json
 import os
 import sys
+from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -136,6 +146,73 @@ def estimate_event_tokens(e: dict) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _percentile(values: list[float], q: float) -> float:
+    s = sorted(values)
+    return s[min(len(s) - 1, max(0, round(q * (len(s) - 1))))]
+
+
+def estimate_kv_cache(step_data: list[dict], miss_threshold_s: float) -> dict[str, Any] | None:
+    """Infer KV-prefix-cache hits and misses from request timing.
+
+    Local servers (Ollama / llama.cpp) keep the KV cache of the previous
+    request and only prefill the part of the prompt after the first changed
+    token. They do not report this in the usage block, so it is inferred:
+
+    * decode rate  = 90th percentile of output/duration (requests where the
+      prefill was negligible, i.e. cache hits, generate at full speed)
+    * prefill time = duration - output / decode rate
+    * miss         = prefill time >= *miss_threshold_s*
+    * prefill rate = 10th percentile of input/prefill time over misses
+      (excluding step 1, which may include model loading). A miss can
+      recompute at most the whole prompt, so input/prefill time is an upper
+      bound on the rate; full re-prefills sit at the low end.
+
+    Recomputed tokens are the prompt delta for hits and
+    ``min(input, prefill_time * prefill_rate)`` for misses.
+    """
+    rates = [
+        sd["out"] / (sd["dur"] / 1000) for sd in step_data if sd["out"] >= 20 and sd["dur"] > 0
+    ]
+    if not rates:
+        return None
+    decode_rate = _percentile(rates, 0.9)
+
+    prev = 0
+    for sd in step_data:
+        sd["prefill_s"] = max(0.0, sd["dur"] / 1000 - sd["out"] / decode_rate)
+        sd["delta"] = sd["inp"] - prev
+        sd["kv_miss"] = sd["prefill_s"] >= miss_threshold_s
+        prev = sd["inp"]
+
+    misses = [sd for sd in step_data if sd["kv_miss"]]
+    rate_samples = [sd["inp"] / sd["prefill_s"] for sd in misses if sd is not step_data[0]]
+    prefill_rate = _percentile(rate_samples, 0.1) if rate_samples else 0.0
+    recomputed = 0
+    wasted = 0
+    for sd in step_data:
+        if sd["kv_miss"] and prefill_rate:
+            r = min(sd["inp"], int(sd["prefill_s"] * prefill_rate))
+            recomputed += r
+            wasted += max(0, r - max(0, sd["delta"]))
+        else:
+            recomputed += max(0, sd["delta"])
+
+    return {
+        "decode_rate": decode_rate,
+        "prefill_rate": prefill_rate,
+        "hits": len(step_data) - len(misses),
+        "misses": len(misses),
+        # Prompt got shorter than before → an earlier message was rewritten
+        # (truncation/compaction), which breaks the cached prefix.
+        "shrink_misses": sum(1 for sd in misses if sd["delta"] < 0 and sd is not step_data[0]),
+        "cold_start": bool(step_data) and step_data[0]["kv_miss"],
+        "recomputed": recomputed,
+        "wasted": wasted,
+        "miss_prefill_s": sum(sd["prefill_s"] for sd in misses),
+        "threshold_s": miss_threshold_s,
+    }
+
+
 def count_tokens_exact(model: str) -> dict[str, int] | None:
     """Use Anthropic count_tokens endpoint to measure static components.
 
@@ -198,6 +275,13 @@ def count_tokens_exact(model: str) -> dict[str, int] | None:
 
 W = 72  # total report width
 
+# Providers where caching needs explicit cache_control markers from the client
+# (enabled with "extra": {"prompt_caching": true}) and is reported in usage.
+EXPLICIT_CACHE_PROVIDERS = {"anthropic"}
+# Local servers that reuse the KV cache of an unchanged prompt prefix on their
+# own and report no cache counters — hits/misses are inferred from timing.
+IMPLICIT_KV_PROVIDERS = {"ollama"}
+
 
 def hline(char: str = "─") -> str:
     return char * W
@@ -217,11 +301,13 @@ def print_report(
     meta: dict,
     steps: list[dict],
     exact: dict[str, int] | None = None,
+    miss_threshold_s: float = 5.0,
 ) -> None:
     total_input = meta.get("total_input_tokens", 0)
     total_output = meta.get("total_output_tokens", 0)
     total_cost = meta.get("total_cost", 0.0)
     model = ""
+    provider = ""
     cache_write_total = 0
     cache_read_total = 0
 
@@ -237,6 +323,7 @@ def print_report(
         cr = u.get("cache_read_tokens", u.get("cache_read_input_tokens", 0))
         dur = m.get("duration_ms", 0)
         model = m.get("model", model)
+        provider = m.get("provider", provider)
         cache_write_total += cw
         cache_read_total += cr
         step_data.append(
@@ -258,13 +345,16 @@ def print_report(
     # Vertex AI silently drops cache_control markers — caching is a no-op there.
     request_ids = [sd.get("request_id", "") for sd in step_data]
     via_vertex = any("vrtx" in rid.lower() for rid in request_ids)
+    implicit_kv = provider in IMPLICIT_KV_PROVIDERS
+    explicit_cache = provider in EXPLICIT_CACHE_PROVIDERS
+    kv = estimate_kv_cache(step_data, miss_threshold_s) if implicit_kv else None
 
     print()
     print("=" * W)
     print("  AAR TOKEN BREAKDOWN ANALYSIS")
     print("=" * W)
     print(f"  Session : {meta.get('session_id', '?')}")
-    print(f"  Model   : {model}")
+    print(f"  Model   : {provider + '/' if provider else ''}{model}")
     print(f"  Steps   : {meta.get('step_count', len(step_data))}")
     print(
         f"  Total   : {total_input:,} in / {total_output:,} out = {total_input + total_output:,} total"
@@ -277,31 +367,74 @@ def print_report(
             "CONFIGURED but INACTIVE — Vertex AI proxy ignores cache_control markers\n"
             "             Request IDs contain 'vrtx': caching only works on api.anthropic.com"
         )
-    else:
+    elif implicit_kv:
+        caching_status = (
+            f"IMPLICIT — {provider} reuses the KV cache of an unchanged prompt prefix\n"
+            "             but reports no cache counters; hits/misses inferred from timing"
+        )
+    elif explicit_cache:
         caching_status = 'INACTIVE — set "extra": {"prompt_caching": true} in provider config'
+    else:
+        caching_status = f"NOT REPORTED — provider '{provider or '?'}' returns no cache counters"
     print(f"  Cache   : {caching_status}")
     print()
 
+    if not step_data:
+        errors = [e for s in steps for e in s["events"] if e.get("type") == "error"]
+        print("  No LLM responses in this session — nothing to analyse.")
+        for e in errors:
+            print(f"  error: {e.get('message', '')}")
+        print()
+        print("=" * W)
+        print()
+        return
+
     # ── Section 1: per-step token table ─────────────────────────────────────
     print(section("Per-step token usage"))
-    W5 = [5, 7, 7, 7, 7, 8, 6, 18]
-    print(
-        row("Step", "Input", "Output", "Δ Input", "Cch-W", "Cch-R", "ms", "Tool calls", widths=W5)
-    )
+    if kv:
+        # Local KV cache: show inferred hit/miss instead of the (always empty)
+        # cache counters.
+        W5 = [5, 7, 7, 7, 7, 4, 6, 18]
+        print(
+            row(
+                "Step", "Input", "Output", "Δ Input", "Prefill", "KV", "ms", "Tool calls", widths=W5
+            )
+        )
+    else:
+        W5 = [5, 7, 7, 7, 7, 8, 6, 18]
+        print(
+            row(
+                "Step",
+                "Input",
+                "Output",
+                "Δ Input",
+                "Cch-W",
+                "Cch-R",
+                "ms",
+                "Tool calls",
+                widths=W5,
+            )
+        )
     print("├" + "─" * (W - 2) + "┤")
     prev_inp = 0
     for sd in step_data:
         tc_summary = _tc_summary(sd["events"])
         delta = sd["inp"] - prev_inp
         prev_inp = sd["inp"]
+        if kv:
+            c5 = f"{sd['prefill_s']:.1f}s"
+            c6 = "MISS" if sd["kv_miss"] else "hit"
+        else:
+            c5 = str(sd["cw"]) if sd["cw"] else "—"
+            c6 = str(sd["cr"]) if sd["cr"] else "—"
         print(
             row(
                 str(sd["step"]),
                 f"{sd['inp']:,}",
                 f"{sd['out']:,}",
                 f"{delta:+,}",
-                str(sd["cw"]) if sd["cw"] else "—",
-                str(sd["cr"]) if sd["cr"] else "—",
+                c5,
+                c6,
                 f"{sd['dur']:.0f}",
                 tc_summary,
                 widths=W5,
@@ -372,6 +505,39 @@ def print_report(
     print("└" + "─" * (W - 2) + "┘")
     print()
 
+    # ── Section 3b: inferred KV-cache behaviour (local servers) ────────────
+    if implicit_kv:
+        print(section(f"KV cache ({provider}, inferred from timing)"))
+        if kv is None:
+            print("│  not enough data (no request with ≥ 20 output tokens)")
+        else:
+            n = kv["hits"] + kv["misses"]
+            print(f"│  Requests            {n:>8,}")
+            print(f"│  Cache hits          {kv['hits']:>8,}  {pct(kv['hits'], n)}")
+            print(
+                f"│  Cache misses        {kv['misses']:>8,}  {pct(kv['misses'], n)}"
+                f"   (prefill ≥ {kv['threshold_s']:g}s)"
+            )
+            if kv["cold_start"]:
+                print("│    incl. step 1      (cold start: full prompt prefill is expected)")
+            print(
+                f"│    prompt shrank     {kv['shrink_misses']:>8,}   earlier messages were rewritten"
+            )
+            print(f"│  Decode rate         {kv['decode_rate']:>8,.1f} tok/s  (p90)")
+            if kv["prefill_rate"]:
+                print(f"│  Prefill rate        {kv['prefill_rate']:>8,.0f} tok/s  (p10 of misses)")
+            print(f"│  Time lost to misses {kv['miss_prefill_s']:>8,.0f} s")
+            print(
+                f"│  Tokens recomputed  ~{kv['recomputed']:>9,}  {pct(kv['recomputed'], total_input)}"
+                " of reported input"
+            )
+            print(f"│    beyond new content ~{kv['wasted']:>7,}  re-prefill caused by misses")
+        print("└" + "─" * (W - 2) + "┘")
+        print(
+            "  ↳ reported input_tokens count the full prompt; only the recomputed part costs time"
+        )
+        print()
+
     # ── Section 4: waste analysis ────────────────────────────────────────────
     n_steps = len(step_data)
 
@@ -409,12 +575,25 @@ def print_report(
                 reasoning_tokens += est(e.get("content", ""))
 
     print(section("Top waste contributors"))
-    waste_items = [
-        (
+    if implicit_kv:
+        # The server caches the prefix itself; only misses cause re-prefill.
+        cache_item = (
+            "KV-cache misses: prompt prefix re-prefilled",
+            kv["wasted"] if kv else 0,
+            "estimated from timing — see KV cache section",
+        )
+    elif caching_active:
+        cache_item = ("", 0, "")
+    else:
+        cache_item = (
             "No prompt caching: system+tools re-sent every step",
             static_resend,
-            f"~{cache_savings:,} tok saveable with prompt_caching enabled",
-        ),
+            f"~{cache_savings:,} tok saveable with prompt_caching enabled"
+            if explicit_cache or via_vertex
+            else f"provider '{provider or '?'}' reports no cache counters — may or may not be cached",
+        )
+    waste_items = [
+        cache_item,
         (
             "Plan file read-back duplication",
             plan_readback_waste,
@@ -454,14 +633,29 @@ def print_report(
     # ── Section 5: quick wins ────────────────────────────────────────────────
     print(section("Quick wins"))
     wins = []
-    if not caching_active:
+    if implicit_kv:
+        # Step 1 is a cold prefill by nature; only later misses are avoidable.
+        avoidable = (kv["misses"] - int(kv["cold_start"])) if kv else 0
+        if kv and kv["shrink_misses"]:
+            wins.append(
+                f"  ✦  {kv['shrink_misses']} of {avoidable} KV-cache misses followed a shrinking prompt:\n"
+                f"       earlier messages were rewritten, invalidating the cached prefix.\n"
+                f'       Keep history append-only — "compaction": {{"truncate_old_results": false}}.'
+            )
+        elif avoidable > 0:
+            wins.append(
+                f"  ✦  {avoidable} KV-cache misses without a shrinking prompt.\n"
+                f"       Check for model reloads/evictions (keep_alive, OLLAMA_MAX_LOADED_MODELS,\n"
+                f"       num_ctx changes) or content that changes early in the prompt."
+            )
+    elif not caching_active:
         savings_pct = cache_savings / total_input * 100 if total_input else 0
         if via_vertex:
             wins.append(
                 f"  ✦  Prompt caching IS configured but Vertex AI proxy drops the markers.\n"
                 f"       ~{cache_savings:,} tokens (~{savings_pct:.0f}% of input) could be saved at 10% price.\n"
             )
-        else:
+        elif explicit_cache:
             wins.append(
                 f"  ✦  Enable prompt caching  →  save ~{cache_savings:,} tokens "
                 f"(~{savings_pct:.0f}% of input) at ~10% cache_read price\n"
@@ -511,6 +705,205 @@ def _tc_summary(events: list[dict]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Folder mode: aggregate statistics over all sessions in a directory
+# ---------------------------------------------------------------------------
+
+
+def _fmt_ts(ts: float | None) -> str:
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else "—"
+
+
+def _fmt_dur(sec: float) -> str:
+    sec = int(round(sec))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}h {m:02d}m {s:02d}s" if h else f"{m}m {s:02d}s"
+
+
+def summarize_session(path: Path, miss_threshold_s: float) -> dict[str, Any]:
+    """Condense one session JSONL into the numbers the folder report needs."""
+    meta, events = load_jsonl(path)
+    ts = [e["timestamp"] for e in events if "timestamp" in e]
+    pm = [e for e in events if e.get("type") == "provider_meta"]
+    step_data = [
+        {
+            "inp": e.get("usage", {}).get("input_tokens", 0),
+            "out": e.get("usage", {}).get("output_tokens", 0),
+            "dur": e.get("duration_ms", 0),
+        }
+        for e in pm
+    ]
+    providers = {e.get("provider", "") for e in pm}
+    implicit_kv = bool(providers) and providers <= IMPLICIT_KV_PROVIDERS
+    ctx = [e for e in events if e.get("type") == "context_window"]
+    return {
+        "id": meta.get("session_id", path.stem),
+        "state": meta.get("state", "?"),
+        "start": min(ts) if ts else None,
+        "end": max(ts) if ts else None,
+        "calls": len(pm),
+        "inp": sum(sd["inp"] for sd in step_data),
+        "out": sum(sd["out"] for sd in step_data),
+        "cw": sum(
+            e.get("usage", {}).get(
+                "cache_write_tokens", e.get("usage", {}).get("cache_creation_input_tokens", 0)
+            )
+            for e in pm
+        ),
+        "cr": sum(
+            e.get("usage", {}).get(
+                "cache_read_tokens", e.get("usage", {}).get("cache_read_input_tokens", 0)
+            )
+            for e in pm
+        ),
+        "cost": meta.get("total_cost", 0.0),
+        "llm_s": sum(sd["dur"] for sd in step_data) / 1000,
+        "max_inp": max((sd["inp"] for sd in step_data), default=0),
+        "peak_ctx": max((e.get("ctx_tokens", 0) for e in ctx), default=0),
+        "ctx_window": max((e.get("ctx_window", 0) for e in ctx), default=0),
+        "models": Counter(f"{e.get('provider', '?')}/{e.get('model', '?')}" for e in pm),
+        "tools": Counter(e.get("tool_name", "?") for e in events if e.get("type") == "tool_call"),
+        "user_msgs": sum(1 for e in events if e.get("type") == "user_message"),
+        "errors": [e.get("message", "") for e in events if e.get("type") == "error"],
+        "reasoning": sum(est(e.get("content", "")) for e in events if e.get("type") == "reasoning"),
+        "kv": estimate_kv_cache(step_data, miss_threshold_s) if implicit_kv else None,
+    }
+
+
+def print_folder_report(folder: Path, files: list[Path], miss_threshold_s: float) -> None:
+    rows = sorted(
+        (summarize_session(f, miss_threshold_s) for f in files),
+        key=lambda r: r["start"] or 0,
+    )
+    WF = 118
+    print()
+    print("=" * WF)
+    print(f"  AAR SESSION FOLDER SUMMARY — {folder}")
+    print("=" * WF)
+    print(
+        f"{'Session':<18}{'State':<11}{'Start':<20}{'End':<20}{'Duration':>11}"
+        f"{'Calls':>7}{'Input':>13}{'Output':>10}{'Tools':>7}{'KV miss':>9}"
+    )
+    print("-" * WF)
+    for r in rows:
+        dur = (r["end"] - r["start"]) if r["start"] else 0
+        kv_miss = f"{r['kv']['misses']}/{r['calls']}" if r["kv"] else "—"
+        print(
+            f"{r['id'][:17]:<18}{r['state'][:10]:<11}{_fmt_ts(r['start']):<20}{_fmt_ts(r['end']):<20}"
+            f"{_fmt_dur(dur):>11}{r['calls']:>7}{r['inp']:>13,}{r['out']:>10,}"
+            f"{sum(r['tools'].values()):>7}{kv_miss:>9}"
+        )
+    print("-" * WF)
+
+    timed = [r for r in rows if r["start"]]
+    tot_in = sum(r["inp"] for r in rows)
+    tot_out = sum(r["out"] for r in rows)
+    tot_calls = sum(r["calls"] for r in rows)
+    tot_llm_s = sum(r["llm_s"] for r in rows)
+    tot_wall = sum(r["end"] - r["start"] for r in timed)
+    tools = sum((r["tools"] for r in rows), Counter())
+    models = sum((r["models"] for r in rows), Counter())
+    states = Counter(r["state"] for r in rows)
+
+    print()
+    print("Time")
+    if timed:
+        first = min(r["start"] for r in timed)
+        last = max(r["end"] for r in timed)
+        print(f"  First session started   : {_fmt_ts(first)}")
+        print(f"  Last session ended      : {_fmt_ts(last)}")
+        print(f"  Overall span            : {_fmt_dur(last - first)}")
+        print(f"  Sum of session runtimes : {_fmt_dur(tot_wall)}")
+        if tot_wall:
+            print(
+                f"  Sum of LLM time         : {_fmt_dur(tot_llm_s)}  "
+                f"({tot_llm_s / tot_wall * 100:.0f}% of runtime)"
+            )
+    print()
+    print("Sessions")
+    print(
+        f"  Count                   : {len(rows)}  "
+        f"({', '.join(f'{k}: {v}' for k, v in states.most_common())})"
+    )
+    print(f"  With LLM responses      : {sum(1 for r in rows if r['calls'])}")
+    print(f"  User messages           : {sum(r['user_msgs'] for r in rows)}")
+    if models:
+        print(
+            f"  Models                  : "
+            f"{', '.join(f'{k} ({v} calls)' for k, v in models.most_common())}"
+        )
+    print()
+    print("Tokens")
+    print(f"  Input                   : {tot_in:>14,}")
+    print(f"  Output                  : {tot_out:>14,}")
+    print(f"  Total                   : {tot_in + tot_out:>14,}")
+    if tot_out:
+        print(f"  Input : Output          : {tot_in / tot_out:,.0f} : 1")
+    print(f"  LLM calls               : {tot_calls:>14,}")
+    if tot_calls:
+        print(f"  Avg input per call      : {tot_in / tot_calls:>14,.0f}")
+        print(f"  Avg output per call     : {tot_out / tot_calls:>14,.0f}")
+        print(f"  Largest single request  : {max(r['max_inp'] for r in rows):>14,}")
+    pk = max(rows, key=lambda r: r["peak_ctx"])
+    if pk["peak_ctx"]:
+        print(f"  Peak context            : {pk['peak_ctx']:,} / {pk['ctx_window']:,} ({pk['id']})")
+    print(f"  Reasoning (estimated)   : ~{sum(r['reasoning'] for r in rows):,}")
+    if tot_llm_s:
+        print(f"  Output rate             : {tot_out / tot_llm_s:,.1f} tok/s (over LLM time)")
+    print(f"  Cost                    : ${sum(r['cost'] for r in rows):.4f}")
+
+    cw = sum(r["cw"] for r in rows)
+    cr = sum(r["cr"] for r in rows)
+    kvs = [r["kv"] for r in rows if r["kv"]]
+    print()
+    print("Cache")
+    if cw or cr:
+        print(f"  Reported cache write    : {cw:>14,}")
+        print(f"  Reported cache read     : {cr:>14,}  ({pct(cr, tot_in).strip()} of input)")
+    if kvs:
+        kv_calls = sum(k["hits"] + k["misses"] for k in kvs)
+        misses = sum(k["misses"] for k in kvs)
+        kv_in = sum(r["inp"] for r in rows if r["kv"])
+        recomputed = sum(k["recomputed"] for k in kvs)
+        print(f"  KV cache (inferred from timing, prefill ≥ {miss_threshold_s:g}s = miss)")
+        print(
+            f"    hits / misses         : {kv_calls - misses:,} / {misses:,}  ({pct(misses, kv_calls).strip()} misses)"
+        )
+        print(
+            f"    misses after shrink   : {sum(k['shrink_misses'] for k in kvs):,}  (earlier messages rewritten)"
+        )
+        print(f"    time lost to misses   : {_fmt_dur(sum(k['miss_prefill_s'] for k in kvs))}")
+        print(
+            f"    tokens recomputed     : ~{recomputed:,}  ({pct(recomputed, kv_in).strip()} of reported input)"
+        )
+        print(f"    re-prefill by misses  : ~{sum(k['wasted'] for k in kvs):,}")
+    if not (cw or cr or kvs):
+        print("  no cache data reported")
+
+    print()
+    print(f"Tool calls: {sum(tools.values()):,}")
+    for name, n in tools.most_common():
+        print(f"  {name:<28}{n:>6}  {pct(n, sum(tools.values()))}")
+
+    errs = Counter(m for r in rows for m in r["errors"])
+    print()
+    print("Errors / cancellations")
+    for m, n in errs.most_common():
+        print(f"  {n}×  {m[:100]}")
+    if not errs:
+        print("  none")
+
+    print()
+    print("Share of token usage")
+    for r in sorted((r for r in rows if r["calls"]), key=lambda r: -(r["inp"] + r["out"])):
+        t = r["inp"] + r["out"]
+        share = t / (tot_in + tot_out) * 100 if tot_in + tot_out else 0
+        print(f"  {r['id'][:17]:<18}{t:>13,}  {share:5.1f}%  {'█' * round(share / 2)}")
+    print("=" * WF)
+    print()
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -522,14 +915,40 @@ def main() -> None:
     parser.add_argument(
         "jsonl",
         nargs="?",
-        help="Path to a session .jsonl file. Omit to auto-find the latest.",
+        help="Session .jsonl file, or a folder to summarise all *.jsonl in it. "
+        "Omit to auto-find the latest session.",
+    )
+    parser.add_argument(
+        "--per-session",
+        action="store_true",
+        help="Folder mode: also print the full report for every session.",
     )
     parser.add_argument(
         "--exact",
         action="store_true",
         help="Use Anthropic count_tokens API for exact system+tools size (needs ANTHROPIC_API_KEY).",
     )
+    parser.add_argument(
+        "--miss-threshold",
+        type=float,
+        default=5.0,
+        metavar="SEC",
+        help="Prefill time that counts as a KV-cache miss for local providers (default: 5).",
+    )
     args = parser.parse_args()
+
+    if args.jsonl and Path(args.jsonl).is_dir():
+        folder = Path(args.jsonl)
+        files = sorted(folder.glob("*.jsonl"))
+        if not files:
+            print(f"No *.jsonl files in {folder}", file=sys.stderr)
+            sys.exit(1)
+        if args.per_session:
+            for f in files:
+                meta, events = load_jsonl(f)
+                print_report(meta, split_into_steps(events), miss_threshold_s=args.miss_threshold)
+        print_folder_report(folder, files, args.miss_threshold)
+        return
 
     if args.jsonl:
         path = Path(args.jsonl)
@@ -559,7 +978,7 @@ def main() -> None:
         else:
             print("  → count_tokens unavailable, falling back to estimates.")
 
-    print_report(meta, steps, exact=exact)
+    print_report(meta, steps, exact=exact, miss_threshold_s=args.miss_threshold)
 
 
 if __name__ == "__main__":
