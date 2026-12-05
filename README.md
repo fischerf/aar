@@ -1,6 +1,6 @@
 [![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=fff)](#)
 [![Zed](https://img.shields.io/badge/Zed-white?logo=zedindustries&logoColor=084CCF)](https://zed.dev/)
-[![ACP](https://img.shields.io/badge/ACP-0.10.5-green)](https://agentclientprotocol.com/)
+[![ACP](https://img.shields.io/badge/ACP-0.10%20%E2%80%93%201.x-green)](https://agentclientprotocol.com/)
 [![VS Code](https://img.shields.io/badge/VS%20Code-Insiders-blue)](#)
 [![IntelliJ IDEA](https://img.shields.io/badge/IntelliJIDEA-000000.svg?logo=intellij-idea&logoColor=white)](#)
 [![Claude](https://img.shields.io/badge/Claude-D97757?logo=claude&logoColor=fff)](#)
@@ -77,6 +77,7 @@ the [releases](https://github.com/fischerf/aar-desktop/releases).
 - **Cost-aware** — live token and cost tracking with configurable budget limits and visual warnings
 - **Cancellable** — cooperative and hard cancellation built in
 - **Sub-agents** — opt-in `spawn_agent` tool runs a nested agent from a named config profile; it inherits the parent's sandbox and can never be more capable than its parent
+- **Operates Windows programs** — a bundled MCP server (`tools/windows_mcp`) reads windows through UI Automation, clicks, types, reads web pages and paints whole pictures in Paint; a gate file lets the host switch it off ([MCP](docs/mcp.md#bundled-server-windows-desktop-automation))
 - **Extensible** — pluggable extension API with three-tier auto-discovery, event hooks, custom tools, and slash-commands
 
 ### Operating modes
@@ -96,8 +97,18 @@ the [releases](https://github.com/fischerf/aar-desktop/releases).
 
 ## Installation
 
-> **Note:** `aar-agent` is not published to PyPI.
-> Use the **from-source install** below.
+> **Note:** `aar-agent` is not published to PyPI (the `aar` package there is someone else's).
+> Install a release from GitHub or from source.
+
+### Installing a release
+
+```bash
+# Latest release (CLI, TUI, MCP, ACP, all providers)
+pip install "aar-agent[all] @ git+https://github.com/fischerf/aar.git@v0.5.0"
+```
+
+The wheel and source archive are also attached to each
+[GitHub release](https://github.com/fischerf/aar/releases).
 
 ### Installing from source
 
@@ -106,7 +117,7 @@ git clone https://github.com/fischerf/aar.git
 cd aar
 
 # Everything at once (CLI,TUI,MCP,ACP,Providers)
-pip install "aar-agent[all,dev]"
+pip install ".[all,dev]"
 
 # or Full dev setup
 pip install -e ".[all,dev]"
@@ -153,8 +164,10 @@ Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or point `base_url`
 # Skip approval prompts for scripted / CI use
 > aar run --no-require-approval "Refactor main.py to use async/await"
 
-# Start the HTTP/SSE web server
-> aar serve --host 0.0.0.0 --port 8080
+# Start the HTTP/SSE web server (every request needs "Authorization: Bearer <token>";
+# on localhost a token is generated and printed once, a public bind needs --token or $AAR_HTTP_TOKEN)
+> aar serve --port 8080
+> aar serve --host 0.0.0.0 --port 8080 --token <secret>
 
 # Switch providers mid-session with /model (in chat, tui, or tui --fixed)
 > /model gpt4
