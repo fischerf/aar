@@ -885,3 +885,39 @@ async def test_real_server_imports_on_windows(monkeypatch):
     from windows_mcp.server import mcp
 
     _check_annotations({t.name: t for t in await mcp.list_tools()})
+
+
+# ---------------------------------------------------------------------------
+# Offer server: one tool while desktop control is off (any OS, no backend)
+# ---------------------------------------------------------------------------
+
+
+async def test_offer_server_only_asks_for_desktop_control(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    import json
+
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    monkeypatch.delitem(sys.modules, "windows_mcp.offer", raising=False)
+    from windows_mcp import offer
+
+    (tool,) = await offer.mcp.list_tools()
+    assert tool.name == "request_desktop_control"
+    assert tool.annotations.readOnlyHint is True  # a host must not ask before asking
+    # Far smaller than the full server's tool list (the point of it).
+    assert len(json.dumps(tool.model_dump(exclude_none=True))) + len(offer.mcp.instructions) < 1600
+
+    gate = tmp_path / "gate.json"
+    monkeypatch.setenv(GATE_ENV, str(gate))
+    # No gate file (or an unreadable one): off, with the default message.
+    with pytest.raises(ToolError, match="switched off"):
+        await offer.mcp.call_tool("request_desktop_control", {"task": "paint a sunset"})
+    # The host's own message and marker reach the model (and the host's UI).
+    gate.write_text(json.dumps({**GATE_FILE, "enabled": False}), encoding="utf-8")
+    with pytest.raises(ToolError, match=r"Switched off \[off\]"):
+        await offer.mcp.call_tool("request_desktop_control", {})
+    # Switched on meanwhile: the full tools come with the next message.
+    gate.write_text(json.dumps({**GATE_FILE, "enabled": True}), encoding="utf-8")
+    result = await offer.mcp.call_tool("request_desktop_control", {})
+    content = result[0] if isinstance(result, tuple) else result
+    assert content[0].text == offer.ON_NOW
