@@ -206,10 +206,20 @@ def register_filesystem_tools(registry: ToolRegistry) -> None:
                 "Read file contents (supports line ranges; large files return a preview)"
             ),
             prompt_guidelines=[
-                "After grep returns file:line matches, use read_file with start_line/end_line "
-                "to read only the relevant section — do NOT read the entire file.",
-                "For files >500 lines, read_file returns a preview with the first 30 lines. "
-                "Use the line numbers from grep results or the preview to request specific ranges.",
+                (
+                    "Read files with read_file rather than cat or Get-Content in a shell: it shows "
+                    "line numbers and handles Windows and WSL paths."
+                ),
+                (
+                    "After grep returns file:line matches, read only that section with "
+                    "start_line/end_line instead of the whole file — every result stays in the "
+                    "context and is sent again on each step."
+                ),
+                (
+                    "For files >500 lines, read_file returns a preview with the first 30 lines. "
+                    "Use the line numbers from grep results or the preview to request specific "
+                    "ranges."
+                ),
             ],
             input_schema={
                 "type": "object",
@@ -245,8 +255,20 @@ def register_filesystem_tools(registry: ToolRegistry) -> None:
     registry.add(
         ToolSpec(
             name="write_file",
-            description="Write content to a file. Creates parent directories if needed. Use paths relative to the working directory, e.g. src\\main.py.",
+            description="Write content to a file. Creates parent directories if needed. Relative paths resolve against the working directory, e.g. src\\main.py.",
             prompt_snippet="Create or overwrite a file",
+            prompt_guidelines=[
+                (
+                    "Use write_file for new files or complete rewrites; for changes to an existing "
+                    "file use edit_file."
+                ),
+                (
+                    "A long file in one write_file call can be cut off at the output limit (the "
+                    "call then fails with invalid arguments). Beyond a few KB, write a skeleton "
+                    "with short placeholder lines first, then fill each part with edit_file. After "
+                    "such a failure, switch to this way instead of repeating the call."
+                ),
+            ],
             input_schema={
                 "type": "object",
                 "properties": {
@@ -266,8 +288,15 @@ def register_filesystem_tools(registry: ToolRegistry) -> None:
     registry.add(
         ToolSpec(
             name="edit_file",
-            description="Replace an exact string in a file. The old_string must appear exactly once. Use paths relative to the working directory.",
+            description="Replace an exact string in a file. The old_string must appear exactly once. Relative paths resolve against the working directory.",
             prompt_snippet="Replace an exact unique string in a file",
+            prompt_guidelines=[
+                (
+                    "Read the part of the file you change first: old_string must match the file "
+                    "exactly (spaces, line breaks) and appear only once, so include enough "
+                    "surrounding lines."
+                ),
+            ],
             input_schema={
                 "type": "object",
                 "properties": {
@@ -290,6 +319,12 @@ def register_filesystem_tools(registry: ToolRegistry) -> None:
             name="list_directory",
             description="List files and directories at a given path. Shows the resolved absolute path. Defaults to the current working directory.",
             prompt_snippet="List files and directories at a path",
+            prompt_guidelines=[
+                (
+                    "list_directory shows one level. To see a whole tree, use one find_files call "
+                    "with a recursive glob (e.g. **/*.py) instead of listing folder by folder."
+                ),
+            ],
             input_schema={
                 "type": "object",
                 "properties": {

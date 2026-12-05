@@ -79,17 +79,29 @@ def _default_system_prompt(
                 f"Sandbox: commands run inside a dedicated WSL2 distro ({wsl_distro!r}).",
                 sandbox_desc,
                 "Shell: sh (POSIX). Standard Unix commands work (ls, cat, grep, find, pwd, …).",
-                "File paths: use Windows-style paths for file tools, e.g. .\\file.py or subdirectory\\file.py.",
-                f"When creating files, place them inside the working directory ({cwd}) unless told otherwise.",
-                "Do NOT use Unix-style absolute paths like /file.py — on Windows they resolve to the drive root, not the project.",
+                (
+                    "File paths for the file tools are Windows paths: absolute"
+                    " (C:\\folder\\file.txt) or relative to the working directory"
+                    " (.\\file.py, subdir\\file.py)."
+                ),
+                (
+                    "A Unix-style absolute path like /file.py resolves to the drive root on"
+                    " Windows, not to the working directory."
+                ),
             ]
         else:
             lines += [
                 "",
                 *_windows_shell_lines(shell_tools),
-                "File paths: use Windows-style paths for file tools, e.g. .\\file.py or subdirectory\\file.py.",
-                f"When creating files, place them inside the working directory ({cwd}) unless told otherwise.",
-                "Do NOT use Unix-style absolute paths like /file.py — on Windows they resolve to the drive root, not the project.",
+                (
+                    "File paths for the file tools are Windows paths: absolute"
+                    " (C:\\folder\\file.txt) or relative to the working directory"
+                    " (.\\file.py, subdir\\file.py)."
+                ),
+                (
+                    "A Unix-style absolute path like /file.py resolves to the drive root on"
+                    " Windows, not to the working directory."
+                ),
             ]
     else:
         lines.append("Shell: /bin/sh")

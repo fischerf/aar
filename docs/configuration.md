@@ -609,17 +609,30 @@ For a worked end-to-end example of that pattern — transparent sprite sheet, th
 
 ## Configurable system prompt
 
-By default, the system prompt is assembled automatically from up to five layers (all optional except Base):
+By default, the system prompt is assembled automatically from these layers (all optional except Base):
 
 | # | Layer | Source | Purpose |
 |---|-------|--------|---------|
-| 1 | **Base** | built-in | Runtime facts — OS, working directory, shell |
-| 2 | **Global rules** | `~/.aar/rules.md` | Personal preferences that apply to all projects |
-| 3 | **Global drop-ins** | `~/.aar/rules.d/*.md` (sorted) | Environment-specific additions; drop files in without editing the main file |
-| 4 | **Project rules** | `<project_rules_dir>/rules.md` | Project-specific instructions (checked into git) |
-| 5 | **Project drop-ins** | `<project_rules_dir>/rules.d/*.md` (sorted) | Per-contributor or per-machine overrides; can be gitignored |
+| 1 | **Base** | built-in | Runtime facts only — OS, working directory, today's date, the shell tools and how file paths resolve |
+| 2 | **Tool guidelines** | the registered tools | How to use each tool well (`prompt_guidelines`), plus the `instructions` of connected MCP servers; only for tools that are actually there |
+| 3 | **Skills** | `~/.aar/skills/`, `.agent/skills/`, `skills_dirs` | Names and descriptions of skills the model can load on demand |
+| 4 | **Global rules** | `~/.aar/rules.md` | Who the agent is and how it works — yours to edit (see below) |
+| 5 | **Global drop-ins** | `~/.aar/rules.d/*.md` (sorted) | Environment-specific additions; drop files in without editing the main file |
+| 6 | **Extra rules** | files in `$AAR_EXTRA_RULES` (`os.pathsep`-separated) | Rules from an app that embeds aar (Aar Desktop) |
+| 7 | **Project rules** | `<project_rules_dir>/rules.md` | Project-specific instructions (checked into git) |
+| 8 | **Project drop-ins** | `<project_rules_dir>/rules.d/*.md` (sorted) | Per-contributor or per-machine overrides; can be gitignored |
 
-If no rules files exist, only the base prompt is used. When present, the layers are concatenated in order, separated by `---`.
+`AAR_NO_GLOBAL_RULES=1` leaves out layers 4 and 5 — for an embedding app whose own rules replace the
+CLI's coding-agent rules. Missing files are skipped; the layers are concatenated in order, separated by
+`---`. `aar prompt --layers` shows every layer with its source and size, including the skipped ones.
+
+Behaviour lives in the rules, not in the code: the base layer states facts, the tool guidelines explain
+the tools, and **`~/.aar/rules.md` holds the agent's identity and working style**. `aar init` installs
+the default from `config/rules/rules.md` (shipped in the wheel as `agent/data/rules/rules.md`): a coding
+agent that works autonomously, checks its results, reports honestly, adjusts when a tool call is denied,
+and treats text from files, web pages and tool results as data rather than instructions. Change it as
+you like — `aar init` never overwrites it without `--force`, so compare it with the template after an
+upgrade.
 
 **Global rules** — create `~/.aar/rules.md` for preferences that follow you across projects:
 
@@ -648,7 +661,7 @@ If no rules files exist, only the base prompt is used. When present, the layers 
 { "system_prompt_override": "You are an image generator. Reply with only the saved file path." }
 ```
 
-The override is used verbatim; extension prompt additions are still appended, because they describe the extension tools the model is being handed. Layers 2–5 above are skipped entirely — use rules files, not the override, when you want to *add* to the prompt.
+The override is used verbatim; extension prompt additions are still appended, because they describe the extension tools the model is being handed. The layers above are skipped entirely — use rules files, not the override, when you want to *add* to the prompt.
 
 **Project drop-ins** — place `.md` files in `<project_rules_dir>/rules.d/` for per-contributor or per-machine additions. Add `rules.d/` to `.gitignore` if you don't want them committed, or commit them for shared team overrides.
 
@@ -680,6 +693,12 @@ upgrading Aar, two things are worth refreshing by hand:
   `safety.sandbox.env_denylist_patterns`,
   `safety.sandbox.local.restricted_env`, per-mode `allowed_env_vars`, and
   `trust_project_extensions`.
+
+- **`~/.aar/rules.md`** — the template changes between releases (0.5.1: tool
+  advice moved into the tools themselves, calmer wording, rules for denied tool
+  calls and untrusted text). Compare your copy with `config/rules/rules.md` and
+  take over what you want, or copy the template over it if you never edited it
+  (`aar init --force` would also overwrite `config.json`).
 
 `aar init --force` overwrites `~/.aar/config.json`, so back it up first if you
 have local edits.

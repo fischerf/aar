@@ -194,8 +194,14 @@ def register_search_tools(registry: ToolRegistry) -> None:
             ),
             prompt_snippet="Search file contents with regex",
             prompt_guidelines=[
-                "Use grep to search file contents (symbols, patterns); "
-                "use find_files for path/filename searches.",
+                (
+                    "Use grep to search file contents (symbols, patterns); "
+                    "use find_files for path/filename searches."
+                ),
+                (
+                    "Search before assuming a file path, symbol name or project layout; narrow "
+                    "large searches with include_pattern (e.g. **/*.py)."
+                ),
             ],
             input_schema={
                 "type": "object",
