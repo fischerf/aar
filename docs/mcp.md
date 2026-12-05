@@ -354,8 +354,10 @@ an absolute path to `tools`:
 | `focus_window` | Bring a window to the front (restore if minimized) | no |
 | `get_ui_tree` | The window's controls as a compact list with ids (`e12`), types, names, values and states | no |
 | `read_text` | Text/value of one control, or a window's text; for a browser or document window the page text in reading order (`offset` to read on) | no |
-| `screenshot` | PNG of a window or the screen | no |
+| `screenshot` | PNG of a window, one of its elements (`element`, e.g. a canvas) or the screen | no |
+| `color_map` | A picture as a grid of colour names with a legend, for models that cannot see images | no |
 | `launch_app` | Start a program or open a document; returns the new window(s) | **yes** |
+| `paint_draw` | Draw a list of shapes in Paint with its own tools (starts Paint if needed); returns the colour map | **yes** |
 | `click_element` | Press a button, toggle a checkbox, select an item, open a menu (or a real click) | **yes** |
 | `set_text` | Replace the text of a field or document; `press_enter` submits it (address bar, search box) | **yes** |
 | `send_keys` | Press keys and shortcuts (`{Ctrl}s`, `{Alt}{F4}`, `{Enter}`) | **yes** |
@@ -390,6 +392,28 @@ multi-point `drag` draws freehand waves. The server sends real mouse input
 runs per-monitor DPI aware, so element rectangles and the mouse agree on scaled
 monitors.
 
+For Paint there is a shorter way: `paint_draw` takes the whole picture as a
+list of shapes — `rectangle`, `oval`, `triangle` (`from`/`to` corners, filled
+unless `"fill": false`, or a second colour for the inside), `circle` (`center`,
+`radius` as a fraction of the picture height), `line`, `brush` (freehand
+`points`) and `fill` (paint bucket `at`) — with colours as `#rrggbb`, `rgb()`
+or names (English, German, Chinese). It picks Paint's tools, shape styles and
+colours (custom colours through Paint's colour dialog) by their language-neutral
+automation ids, so it works in any UI language, keeps strokes away from the
+canvas's resize handles and undoes a stroke that changed the canvas size. It
+answers with a `color_map` of the result, which is enough to check the picture
+without a screenshot:
+
+```json
+[{"shape": "rectangle", "from": [0, 0], "to": [1, 0.6], "color": "orange"},
+ {"shape": "circle", "center": [0.5, 0.6], "radius": 0.15, "color": "yellow"},
+ {"shape": "rectangle", "from": [0, 0.6], "to": [1, 1], "color": "navy"}]
+```
+
+`color_map` works on any window or element (`columns` × `rows`, up to 40 × 30):
+each cell is a letter for its main colour, followed by a legend with colour
+names and shares.
+
 Web pages: `set_text` on Edge's or Chrome's address bar with `press_enter`
 opens a page or a search; `read_text` without an element then returns the
 page's text (UI Automation TextPattern of the document) instead of the
@@ -399,12 +423,17 @@ browser's toolbar and a list of control names. Long pages are cut at
 `launch_app` accepts the name from the Start menu (`"Excel"`, `"Calculator"`),
 an exe name (`"notepad"`, `"winword"`), a full path or a document; it searches
 `PATH`, the registry's App Paths and the Start menu (which covers Store apps).
+Programs are started through Explorer's process (`IShellDispatch2.ShellExecute`),
+not as children of the server: MCP clients such as the Python SDK put stdio
+servers into a job object that kills every child when the server stops, which
+would close the user's program (and unsaved work) with the conversation.
 
 ### Safety
 
-- Every tool carries MCP annotations: the five that only look are
-  `readOnlyHint: true`; the seven that change something are `readOnlyHint: false`
-  (`destructiveHint: true`, except `launch_app`, which only adds a window). In
+- Every tool carries MCP annotations: the six that only look are
+  `readOnlyHint: true`; the eight that change something are `readOnlyHint: false`
+  (`destructiveHint: true`, except `launch_app`, which only adds a window, and
+  `paint_draw`, which only adds to the picture). In
   `review` mode Aar therefore asks before each change and shows the call (for
   example `windows__set_text` with the window, element and text); in `read-only`
   mode changes are blocked; see [the table above](#tool-annotations-and-approvals).
@@ -457,6 +486,12 @@ restart a session's servers.
 A file that is missing, unreadable or malformed means "off". Without the variable
 there is no gate. Aar Desktop uses this for its per-conversation "operate
 programs" switch and to keep the agent out of the user's own browser.
+
+While the switch is off, a host can save the full tool list's tokens (about
+4000 per request) by starting `python -m windows_mcp.offer` instead: one
+read-only tool, `request_desktop_control(task)`, that answers with the gate's
+`off` message (so the host shows its switch) and attaches the real server once
+the user has switched it on (Aar Desktop does this with ACP `session/resume`).
 
 ### Tests
 

@@ -12,6 +12,7 @@ import logging
 from collections.abc import Coroutine
 from typing import Any
 
+from agent import __version__
 from agent.core.agent import Agent as AarAgent
 from agent.core.config import AgentConfig, ProviderConfig
 from agent.core.events import (
@@ -263,7 +264,7 @@ class AarAcpAgent:
                 prompt_capabilities=PromptCapabilities(embedded_context=True, image=True),
                 session_capabilities=SessionCapabilities(**session_caps_kwargs),
             ),
-            agent_info=Implementation(name="aar", title="Aar Agent", version="0.4.0"),
+            agent_info=Implementation(name="aar", title="Aar Agent", version=__version__),
         )
 
     async def new_session(
