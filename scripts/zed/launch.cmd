@@ -24,7 +24,7 @@ if errorlevel 1 (
     echo   aar-agent is not yet published to PyPI, so the Zed launcher cannot 1>&2
     echo   install it for you.  Please install it from source first: 1>&2
     echo. 1>&2
-    echo       pip install --user "git+https://github.com/fischerf/aar.git@v0.5.0#egg=aar-agent[all]" 1>&2
+    echo       pip install --user "git+https://github.com/fischerf/aar.git@v0.5.1#egg=aar-agent[all]" 1>&2
     echo. 1>&2
     echo   or, for a local development checkout: 1>&2
     echo. 1>&2
