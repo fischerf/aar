@@ -32,6 +32,7 @@ try:
         escape_for_typing,
         find_window,
         interpolate,
+        intersect,
         looks_like_path,
         lookup_id,
         match_selector,
@@ -57,6 +58,7 @@ except ImportError:  # executed as a plain script
         escape_for_typing,
         find_window,
         interpolate,
+        intersect,
         looks_like_path,
         lookup_id,
         match_selector,
@@ -806,14 +808,43 @@ def _mouse(flags: int, x: int = 0, y: int = 0) -> None:
         )
 
 
+def _visible_rect(control: auto.Control) -> tuple[int, int, int, int] | None:
+    """The part of *control* its scroll viewers and containers actually show.
+
+    A canvas larger than its view (Paint at 100 %, a long page) reports its full
+    size; mapping fractions onto that would put points on the toolbars or the
+    status bar of the window instead.
+    """
+    global _walker
+    r = control.BoundingRectangle
+    rect: tuple[int, int, int, int] | None = (r.left, r.top, r.right, r.bottom)
+    if _walker is None:
+        _walker = _uia_impl._AutomationClient.instance().IUIAutomation.ControlViewWalker
+    with contextlib.suppress(Exception):  # at worst only the window clips
+        elem = _walker.GetParentElement(control.Element)
+        for _ in range(40):
+            if not elem or rect is None:
+                break
+            p = auto.Control.CreateControlFromElement(elem).BoundingRectangle
+            if p.width() > 0 and p.height() > 0:  # skip zero-size wrappers
+                rect = intersect(rect, (p.left, p.top, p.right, p.bottom))
+            elem = _walker.GetParentElement(elem)
+    return rect
+
+
 def _area(hwnd: int, ref: str | None) -> tuple[tuple[int, int, int, int], str]:
-    """Screen rectangle (left, top, right, bottom) of an element or the window's client area."""
+    """Screen rectangle (left, top, right, bottom) of the visible part of an element,
+    or of the window's client area."""
     win = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(win))
+    note = ""
     if ref:
         _, info, control = element(hwnd, ref)
         r = control.BoundingRectangle
-        rect, label = (r.left, r.top, r.right, r.bottom), _label(info)
+        full = (r.left, r.top, r.right, r.bottom)
+        rect, label = _visible_rect(control), _label(info)
+        if rect is not None and rect != full:
+            note = " (only its visible part; zoom out or scroll to reach the rest)"
     else:
         client = wintypes.RECT()
         user32.GetClientRect(hwnd, ctypes.byref(client))
@@ -822,15 +853,10 @@ def _area(hwnd: int, ref: str | None) -> tuple[tuple[int, int, int, int], str]:
         rect = (origin.x, origin.y, origin.x + client.right, origin.y + client.bottom)
         label = "the window"
     # Only the part inside the window can receive input.
-    clipped = (
-        max(rect[0], win.left),
-        max(rect[1], win.top),
-        min(rect[2], win.right),
-        min(rect[3], win.bottom),
-    )
-    if clipped[2] <= clipped[0] or clipped[3] <= clipped[1]:
+    clipped = intersect(rect, (win.left, win.top, win.right, win.bottom)) if rect else None
+    if clipped is None:
         raise WinMcpError(f"{label} is not visible inside the window (scrolled away?).")
-    return clipped, label
+    return clipped, label + note
 
 
 def _size(rect: tuple[int, int, int, int]) -> str:
@@ -838,13 +864,22 @@ def _size(rect: tuple[int, int, int, int]) -> str:
 
 
 def _check_hits(hwnd: int, path: list[tuple[int, int]]) -> None:
-    for x, y in path:
-        hit = user32.WindowFromPoint(wintypes.POINT(x, y))
-        if not hit or user32.GetAncestor(hit, GA_ROOT) != hwnd:
-            raise WinMcpError(
-                "Another window covers that position; nothing was sent. "
-                "Use focus_window or close the window in front."
-            )
+    def covered() -> bool:
+        for x, y in path:
+            hit = user32.WindowFromPoint(wintypes.POINT(x, y))
+            if not hit or user32.GetAncestor(hit, GA_ROOT) != hwnd:
+                return True
+        return False
+
+    # A menu or tooltip that is just closing covers the spot for a moment.
+    for _ in range(4):
+        if not covered():
+            return
+        time.sleep(0.25)
+    raise WinMcpError(
+        "Another window covers that position; nothing was sent. "
+        "Use focus_window or close the window in front."
+    )
 
 
 def _button(name: str) -> tuple[int, int]:
@@ -854,11 +889,8 @@ def _button(name: str) -> tuple[int, int]:
         raise WinMcpError("button must be left, right or middle.") from None
 
 
-def click_at(hwnd: int, x: float, y: float, ref: str | None, action: str = "click") -> str:
-    if action not in ("click", "double_click", "right_click"):
-        raise WinMcpError("action must be click, double_click or right_click.")
-    rect, label = _area(hwnd, ref)
-    (px, py) = to_pixels(rect, parse_points([[x, y]]))[0]
+def click_pixels(hwnd: int, px: int, py: int, action: str = "click") -> None:
+    """Real mouse click at screen position (px, py) inside window *hwnd*."""
     _require_foreground(hwnd, "the click")
     _check_hits(hwnd, [(px, py)])
     down, up = _button("right" if action == "right_click" else "left")
@@ -869,6 +901,14 @@ def click_at(hwnd: int, x: float, y: float, ref: str | None, action: str = "clic
         _mouse(up)
         time.sleep(0.03)
     time.sleep(0.1)
+
+
+def click_at(hwnd: int, x: float, y: float, ref: str | None, action: str = "click") -> str:
+    if action not in ("click", "double_click", "right_click"):
+        raise WinMcpError("action must be click, double_click or right_click.")
+    rect, label = _area(hwnd, ref)
+    (px, py) = to_pixels(rect, parse_points([[x, y]]))[0]
+    click_pixels(hwnd, px, py, action)
     return f"{action.replace('_', ' ').capitalize()} at [{x:g}, {y:g}] of {label} ({_size(rect)})."
 
 
@@ -877,11 +917,19 @@ def drag(hwnd: int, points, ref: str | None, button: str = "left") -> str:
     fractions = parse_points(points)
     if len(fractions) < 2:
         raise WinMcpError("drag needs at least two points; use click_at for a single position.")
-    path = to_pixels(rect, fractions)
+    drag_pixels(hwnd, interpolate(to_pixels(rect, fractions)), button)
+    (x0, y0), (x1, y1) = fractions[0], fractions[-1]
+    return (
+        f"Dragged ({button} button) from [{x0:g}, {y0:g}] to [{x1:g}, {y1:g}] "
+        f"through {len(fractions)} point(s) on {label} ({_size(rect)})."
+    )
+
+
+def drag_pixels(hwnd: int, steps: list[tuple[int, int]], button: str = "left") -> None:
+    """Press *button* at the first screen position, move through the others, release."""
     down, up = _button(button)
     _require_foreground(hwnd, "the drag")
-    _check_hits(hwnd, path)
-    steps = interpolate(path)
+    _check_hits(hwnd, steps)
     _mouse(_MOVE, *steps[0])
     time.sleep(0.05)
     _mouse(down)
@@ -894,11 +942,6 @@ def drag(hwnd: int, points, ref: str | None, button: str = "left") -> str:
     finally:
         _mouse(up)
     time.sleep(0.1)
-    (x0, y0), (x1, y1) = fractions[0], fractions[-1]
-    return (
-        f"Dragged ({button} button) from [{x0:g}, {y0:g}] to [{x1:g}, {y1:g}] "
-        f"through {len(fractions)} point(s) on {label} ({_size(rect)})."
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -922,18 +965,45 @@ class _BITMAPINFOHEADER(ctypes.Structure):
     ]
 
 
-def screenshot(hwnd: int | None, max_width: int) -> tuple[bytes, int, int]:
-    """PNG of a window (PrintWindow, works when covered) or of the primary screen."""
+def screenshot(
+    hwnd: int | None, max_width: int, crop: tuple[int, int, int, int] | None = None
+) -> tuple[bytes, int, int]:
+    """PNG of a window (PrintWindow, works when covered) or of the primary screen;
+    *crop* = screen rectangle inside it (an element)."""
+    ow, oh, bgra = capture(hwnd, max_width, crop)
+    return encode_png(ow, oh, bgra), ow, oh
+
+
+def element_rect(hwnd: int, ref: str) -> tuple[tuple[int, int, int, int], str]:
+    """Visible screen rectangle of an element, for screenshots and colour maps."""
+    return _area(hwnd, ref)
+
+
+def capture(
+    hwnd: int | None, max_width: int, crop: tuple[int, int, int, int] | None = None
+) -> tuple[int, int, bytes]:
+    """Top-down BGRA pixels ``(width, height, bytes)`` of a window or the screen."""
     if hwnd is not None:
         rect = wintypes.RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(rect))
         w, h = rect.right - rect.left, rect.bottom - rect.top
+        origin = (rect.left, rect.top)
     else:
         w, h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        origin = (0, 0)
     if w <= 0 or h <= 0:
         raise WinMcpError("The window has no visible area (is it minimized?).")
-    scale = min(1.0, max_width / w) if max_width > 0 else 1.0
-    ow, oh = max(1, int(w * scale)), max(1, int(h * scale))
+    cx, cy, cw, ch = 0, 0, w, h
+    if crop is not None:
+        part = intersect(
+            (crop[0] - origin[0], crop[1] - origin[1], crop[2] - origin[0], crop[3] - origin[1]),
+            (0, 0, w, h),
+        )
+        if part is None:
+            raise WinMcpError("The element is outside the window.")
+        cx, cy, cw, ch = part[0], part[1], part[2] - part[0], part[3] - part[1]
+    scale = min(1.0, max_width / cw) if max_width > 0 else 1.0
+    ow, oh = max(1, int(cw * scale)), max(1, int(ch * scale))
 
     screen = user32.GetDC(None)
     src, dst = gdi32.CreateCompatibleDC(screen), gdi32.CreateCompatibleDC(screen)
@@ -946,13 +1016,13 @@ def screenshot(hwnd: int | None, max_width: int) -> tuple[bytes, int, int]:
         else:
             gdi32.BitBlt(src, 0, 0, w, h, screen, 0, 0, 0x00CC0020)  # SRCCOPY
         gdi32.SetStretchBltMode(dst, 4)  # HALFTONE
-        gdi32.StretchBlt(dst, 0, 0, ow, oh, src, 0, 0, w, h, 0x00CC0020)
+        gdi32.StretchBlt(dst, 0, 0, ow, oh, src, cx, cy, cw, ch, 0x00CC0020)
         header = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), ow, -oh, 1, 32, 0)
         buf = ctypes.create_string_buffer(ow * oh * 4)
         gdi32.SelectObject(dst, old_dst)
         if not gdi32.GetDIBits(dst, dst_bmp, 0, oh, buf, ctypes.byref(header), 0):
             raise WinMcpError("Capturing the screenshot failed.")
-        return encode_png(ow, oh, buf.raw), ow, oh
+        return ow, oh, buf.raw
     finally:
         gdi32.SelectObject(src, old_src)
         for obj in (src_bmp, dst_bmp):

@@ -20,6 +20,7 @@ import contextlib
 import functools
 import os
 import sys
+import time
 from collections.abc import Callable
 from typing import Annotated, Any
 
@@ -29,17 +30,32 @@ from pydantic import Field
 
 try:
     from . import uia
-    from .core import GATE_ENV, POINT_HELP, Gate, WindowInfo, WinMcpError, load_gate
+    from .core import (
+        GATE_ENV,
+        POINT_HELP,
+        SHAPES_HELP,
+        Gate,
+        WindowInfo,
+        WinMcpError,
+        load_gate,
+        parse_shapes,
+    )
+    from .core import (
+        color_map as describe_colors,
+    )
 except ImportError:  # executed as a plain script
     import uia  # type: ignore[no-redef]
     from core import (  # type: ignore[no-redef]
         GATE_ENV,
         POINT_HELP,
+        SHAPES_HELP,
         Gate,
         WindowInfo,
         WinMcpError,
         load_gate,
+        parse_shapes,
     )
+    from core import color_map as describe_colors  # type: ignore[no-redef]
 
 mcp = FastMCP(
     name="windows-desktop",
@@ -53,13 +69,16 @@ mcp = FastMCP(
         "with the element ids (e.g. 'e12') from the latest tree -> read_text to check the "
         "result. Prefer these over send_keys; use screenshot only if the tree is empty. "
         "For canvases, maps and sliders use click_at / drag with positions as fractions "
-        "(0..1) of an element. Drawing in a paint program: get_ui_tree, find the canvas "
-        "element and always pass it as element; pick a tool and a colour with "
-        "click_element, then click_at with the fill tool to fill an area, or drag with a "
-        "shape tool (Line, Oval, Rectangle: corner to corner) or the brush (many points). "
-        "Paint big areas first (fill the sky, draw the horizon line and fill the ground or "
-        "sea below it), then shapes (sun, house, tree: shape outline, then fill inside), "
-        "then details; finally take a screenshot of the window and fix what is missing. "
+        "(0..1) of an element. "
+        "To draw a picture in Microsoft Paint use paint_draw (it starts Paint): one call "
+        "with all shapes, positions as fractions of the picture. Plan the scene first: "
+        "big areas as filled rectangles (sky, then ground or sea below the horizon), then "
+        "objects (sun as a circle, house as rectangle + triangle roof, tree as rectangle "
+        "trunk + circles), then details (brush strokes, lines). Later shapes cover earlier "
+        "ones. paint_draw answers with a colour map of the picture: check it and draw "
+        "more shapes to fix what is missing. "
+        "In other drawing programs: get_ui_tree, pass the canvas element to click_at / "
+        "drag, and check the result with color_map or screenshot. "
         "The user's own browser (Edge, Chrome with their logins) may be off limits: a tool "
         "then says so - use your web tools instead and do not look for a way around it. "
         "Where it is allowed: set_text on the address bar ('Adress- und Suchleiste' / "
@@ -91,6 +110,15 @@ Element = Annotated[
         "'name=Save', 'automation_id=SaveButton', 'type=Button;name=OK'"
     ),
 ]
+
+
+def _paint() -> Any:
+    """The Paint driver, imported on first use (it needs UI Automation)."""
+    try:
+        from . import paint
+    except ImportError:  # executed as a plain script
+        import paint  # type: ignore[no-redef]
+    return paint
 
 
 def _gate() -> Gate:
@@ -307,6 +335,82 @@ def read_text(
     return uia.read_text(_window(window).handle, element, max(1, max_chars), max(0, offset))
 
 
+@mcp.tool(annotations=_read("Describe the colours of a picture"))
+@_quiet
+def color_map(
+    window: Window,
+    element: Area = None,
+    columns: Annotated[int, Field(description="Grid columns (max 40)")] = 12,
+    rows: Annotated[int, Field(description="Grid rows (max 30)")] = 8,
+) -> str:
+    """Describe what a picture looks like as a grid of colour names: check a drawing
+    (pass the canvas as element) without being able to see images."""
+    w = _window(window)
+    rect, label = uia.element_rect(w.handle, element) if element else (None, "the window")
+    width, height, bgra = uia.capture(w.handle, max(columns * 12, 240), rect)
+    return f"{label}:\n" + describe_colors(width, height, bgra, columns, rows)
+
+
+@mcp.tool(annotations=_change("Draw a picture in Paint", destructive=False))
+@_quiet
+def paint_draw(
+    shapes: Annotated[
+        list[dict[str, Any]] | str,
+        Field(
+            description="Shapes to draw in order (later ones on top), e.g. "
+            '[{"shape": "rectangle", "from": [0, 0], "to": [1, 0.6], "color": "skyblue"}, '
+            '{"shape": "circle", "center": [0.5, 0.6], "radius": 0.12, "color": "orange"}]. '
+            + SHAPES_HELP
+        ),
+    ],
+    window: Annotated[
+        str | None, Field(description="Paint window (handle or title); omit to use or start Paint")
+    ] = None,
+) -> str:
+    """Draw a picture in Microsoft Paint with its own tools (starts Paint if needed):
+    filled rectangles, ovals, circles, triangles, lines, brush strokes, bucket fills
+    in any colour. Returns a colour map of the picture to check the result."""
+    gate, paint = _gate(), _paint()
+    w = _window(window) if window else paint.find_window(gate)
+    if w is None:
+        gate.program("mspaint")
+        for name in ("mspaint", "Paint"):
+            with contextlib.suppress(WinMcpError):
+                uia.launch(name, "", 20, gate)
+                break
+        w = paint.find_window(gate)
+        if w is None:
+            raise WinMcpError("Could not start Paint. Is Microsoft Paint installed?")
+        time.sleep(1.5)  # the tool bar fills in after the window appears
+    uia._require_foreground(w.handle, "drawing")
+    painter = paint.Paint(w.handle)
+    left, top, right, bottom = painter.area()
+    todo = parse_shapes(shapes, (right - left) / max(1, bottom - top))
+    done = 0
+    try:
+        for shape in todo:
+            painter.draw(shape)
+            done += 1
+    except WinMcpError as exc:
+        with contextlib.suppress(Exception):
+            painter.commit()
+        raise WinMcpError(
+            f"Drew {done} of {len(todo)} shapes in Paint; shape {done + 1} failed: {exc}"
+        ) from None
+    painter.commit()
+    time.sleep(0.3)
+    rect = painter.area()
+    width, height, bgra = uia.capture(w.handle, 240, rect)
+    size = painter.canvas_size()
+    return (
+        f'Drew {done} shape(s) in "{w.title}"'
+        + (f" (picture {size})" if size else "")
+        + ". What the picture looks like now:\n"
+        + describe_colors(width, height, bgra)
+        + "\nIf something is missing or wrong, call paint_draw again with shapes on top."
+    )
+
+
 @mcp.tool(annotations=_read("Take a screenshot"), structured_output=False)
 @_quiet
 def screenshot(
@@ -316,9 +420,18 @@ def screenshot(
     max_width: Annotated[
         int, Field(description="Downscale to at most this many pixels wide")
     ] = 1280,
+    element: Annotated[
+        str | None,
+        Field(description="Only this element of the window (id or selector, e.g. the canvas)"),
+    ] = None,
 ) -> list:
-    """Take a PNG screenshot of a window or the screen (for vision-capable hosts)."""
+    """Take a PNG screenshot of a window, one of its elements or the screen (for
+    vision-capable hosts)."""
     w = _window(window) if window else None
+    if element and w is not None:
+        rect, label = uia.element_rect(w.handle, element)
+        png, width, height = uia.screenshot(w.handle, max_width, rect)
+        return [Image(data=png, format="png"), f"Screenshot of {label} ({width}x{height})."]
     if w is None:
         # The whole screen would show what a window of an off-limits program shows.
         gate = _gate()
