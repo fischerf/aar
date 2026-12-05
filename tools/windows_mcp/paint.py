@@ -140,6 +140,7 @@ class Paint:
         self.outline_solid: bool | None = None
         self.tool: str | None = None
         self.shape_pending = False
+        self.moved = False  # area() moved the window out from under another one
         self._map()
 
     # -- finding the controls -------------------------------------------------
@@ -197,7 +198,24 @@ class Paint:
     # -- the canvas ------------------------------------------------------------
 
     def area(self) -> tuple[int, int, int, int]:
-        """Screen rectangle of the picture; zooms to fit when part of it is hidden."""
+        """Screen rectangle of the picture; zooms to fit when part of it is hidden.
+        If another program's window lies over the picture (the always-on-top chat
+        window of the app that runs the agent, say), Paint moves beside it first:
+        strokes under that window would be refused."""
+        rect = self._fit()
+        blockers = uia.covering_windows(self.hwnd, rect)
+        if blockers and uia.move_beside(self.hwnd, blockers):
+            self.moved = True
+            rect = self._fit()
+            blockers = uia.covering_windows(self.hwnd, rect)
+        if blockers:
+            raise WinMcpError(
+                "Another window lies over Paint's picture and there is no room to move Paint "
+                "beside it; ask the user to move that window or make Paint smaller."
+            )
+        return rect
+
+    def _fit(self) -> tuple[int, int, int, int]:
         rect = _rect(self.canvas)
         view = _rect(self.viewport.ctl) if self.viewport is not None else rect
         if intersect(rect, view) != rect and self.fit_btn is not None:

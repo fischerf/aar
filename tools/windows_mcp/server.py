@@ -405,6 +405,7 @@ def paint_draw(
     return (
         f'Drew {done} shape(s) in "{w.title}"'
         + (f" (picture {size})" if size else "")
+        + (" - Paint was moved beside a window that covered it" if painter.moved else "")
         + ". What the picture looks like now:\n"
         + describe_colors(width, height, bgra)
         + "\nIf something is missing or wrong, call paint_draw again with shapes on top."

@@ -27,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Hosts with their own rules (Aar Desktop: full paths, Desktop and Documents)
   no longer get contradicting instructions.
 
+### Fixed
+- **`paint_draw` with an always-on-top window over Paint** — a large Paint
+  window ran under the chat window of the app that runs the agent (Aar
+  Desktop), and every stroke there was refused ("Another window covers that
+  position"), so no shape got drawn. Paint now moves beside such a window
+  first (largest free part of the screen, at least 640 × 480) and fits the
+  picture again; the result says so. The hit check also moves the mouse off a
+  button whose tooltip lies over the target before it gives up.
+
 ---
 
 ## [0.5.0] - 2026-12-05
