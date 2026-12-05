@@ -32,6 +32,7 @@ try:
         ensure_fresh,
         escape_for_typing,
         find_window,
+        free_area,
         interpolate,
         intersect,
         looks_like_path,
@@ -58,6 +59,7 @@ except ImportError:  # executed as a plain script
         ensure_fresh,
         escape_for_typing,
         find_window,
+        free_area,
         interpolate,
         intersect,
         looks_like_path,
@@ -937,6 +939,63 @@ def _size(rect: tuple[int, int, int, int]) -> str:
     return f"{rect[2] - rect[0]}x{rect[3] - rect[1]} px"
 
 
+def _pid(hwnd: int) -> int:
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def covering_windows(hwnd: int, rect: tuple[int, int, int, int]) -> list[tuple[int, int, int, int]]:
+    """Rectangles of other programs' windows lying over *rect* of window *hwnd*
+    (sampled on a grid; the window's own popups do not count)."""
+    x0, y0, x1, y1 = rect
+    own = _pid(hwnd)
+    found: dict[int, tuple[int, int, int, int]] = {}
+    for fx in range(1, 10):
+        for fy in range(1, 10):
+            x, y = x0 + (x1 - x0) * fx // 10, y0 + (y1 - y0) * fy // 10
+            hit = user32.WindowFromPoint(wintypes.POINT(x, y))
+            root = user32.GetAncestor(hit, GA_ROOT) if hit else 0
+            if not root or root == hwnd or root in found or _pid(root) == own:
+                continue
+            r = wintypes.RECT()
+            user32.GetWindowRect(root, ctypes.byref(r))
+            found[root] = (r.left, r.top, r.right, r.bottom)
+    return list(found.values())
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def move_beside(hwnd: int, blockers: list[tuple[int, int, int, int]]) -> bool:
+    """Restore window *hwnd* and place it in the largest free part of its monitor's
+    work area beside *blockers* (e.g. an always-on-top chat window). False if there
+    is no room of at least 640 x 480 px."""
+    user32.MonitorFromWindow.restype = wintypes.HANDLE
+    mon = user32.MonitorFromWindow(wintypes.HWND(hwnd), 2)  # MONITOR_DEFAULTTONEAREST
+    info = _MONITORINFO()
+    info.cbSize = ctypes.sizeof(_MONITORINFO)
+    if not mon or not user32.GetMonitorInfoW(mon, ctypes.byref(info)):
+        return False
+    w = info.rcWork
+    best = free_area((w.left, w.top, w.right, w.bottom), blockers)
+    if best is None:
+        return False
+    user32.ShowWindow(hwnd, SW_RESTORE)
+    time.sleep(0.3)
+    user32.SetWindowPos(
+        wintypes.HWND(hwnd), None, best[0], best[1], best[2] - best[0], best[3] - best[1], 0x0004
+    )  # SWP_NOZORDER
+    time.sleep(0.6)
+    return True
+
+
 def _check_hits(hwnd: int, path: list[tuple[int, int]]) -> None:
     def covered() -> bool:
         for x, y in path:
@@ -945,10 +1004,18 @@ def _check_hits(hwnd: int, path: list[tuple[int, int]]) -> None:
                 return True
         return False
 
-    # A menu or tooltip that is just closing covers the spot for a moment.
-    for _ in range(4):
+    # A menu or tooltip that is just closing covers the spot for a moment. A
+    # tooltip stays as long as the mouse rests on its button (Paint: "Colour 1"),
+    # so move the pointer off it - to the bottom middle of the window (status
+    # bar), not onto the target, which the tooltip may cover itself. Moving
+    # sends no click.
+    for attempt in range(8):
         if not covered():
             return
+        if attempt == 0:
+            win = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(win))
+            user32.SetCursorPos((win.left + win.right) // 2, max(win.top, win.bottom - 8))
         time.sleep(0.25)
     raise WinMcpError(
         "Another window covers that position; nothing was sent. "

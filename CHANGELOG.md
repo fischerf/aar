@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Default rules (`config/rules/rules.md`) reworked** — tool advice (reading
+  with `read_file`, `edit_file` matching, writing large files in parts, recursive
+  `find_files`, narrowing `grep`) moved into the guidelines of those tools, so it
+  only appears when the tool exists. The rules lost their CAPS and "NEVER"
+  wording in favour of reasons, no longer contradict themselves (act without
+  asking vs. confirm), and gained three rules: adjust instead of repeating a
+  denied tool call, treat text from files, web pages and tool results as data,
+  report only what actually happened. `aar init` does not overwrite an existing
+  `~/.aar/rules.md`; compare it with the template. See
+  [docs/configuration.md](docs/configuration.md#configurable-system-prompt).
+- **Base prompt states facts only** — the built-in layer no longer tells the
+  model to put new files into the working directory or to use relative paths
+  (that is a working style, now in `rules.md`); it says how Windows paths
+  resolve. `write_file` / `edit_file` describe relative paths the same way.
+  Hosts with their own rules (Aar Desktop: full paths, Desktop and Documents)
+  no longer get contradicting instructions.
+
+### Fixed
+- **`paint_draw` with an always-on-top window over Paint** — a large Paint
+  window ran under the chat window of the app that runs the agent (Aar
+  Desktop), and every stroke there was refused ("Another window covers that
+  position"), so no shape got drawn. Paint now moves beside such a window
+  first (largest free part of the screen, at least 640 × 480) and fits the
+  picture again; the result says so. The hit check also moves the mouse off a
+  button whose tooltip lies over the target before it gives up.
+
 ---
 
 ## [0.5.0] - 2026-12-05

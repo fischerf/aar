@@ -371,7 +371,7 @@
     "enabled": true,
     "reserve_tokens": 32768,
     "keep_recent_tokens": 30000,
-    "truncate_old_results": true,
+    "truncate_old_results": false,
     "truncate_keep_recent": 4,
     "truncate_max_chars": 300
   },

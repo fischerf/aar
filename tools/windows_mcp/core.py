@@ -626,6 +626,29 @@ def intersect(
     return r if r[2] > r[0] and r[3] > r[1] else None
 
 
+def free_area(
+    work: tuple[int, int, int, int],
+    blockers: list[tuple[int, int, int, int]],
+    min_size: tuple[int, int] = (640, 480),
+) -> tuple[int, int, int, int] | None:
+    """Largest part of the work area left of, right of, above or below all
+    *blockers*, or ``None`` if it is smaller than *min_size*."""
+    bl = min(b[0] for b in blockers)
+    bt = min(b[1] for b in blockers)
+    br = max(b[2] for b in blockers)
+    bb = max(b[3] for b in blockers)
+    sides = [
+        (work[0], work[1], min(bl, work[2]), work[3]),  # left
+        (max(br, work[0]), work[1], work[2], work[3]),  # right
+        (work[0], work[1], work[2], min(bt, work[3])),  # above
+        (work[0], max(bb, work[1]), work[2], work[3]),  # below
+    ]
+    best = max(sides, key=lambda r: max(0, r[2] - r[0]) * max(0, r[3] - r[1]))
+    if best[2] - best[0] < min_size[0] or best[3] - best[1] < min_size[1]:
+        return None
+    return best
+
+
 # ---------------------------------------------------------------------------
 # Colours (paint_draw, color_map)
 # ---------------------------------------------------------------------------
