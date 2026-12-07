@@ -8,6 +8,7 @@ so it can be reused or tested in isolation.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 from agent.core.config import AgentConfig
@@ -15,6 +16,18 @@ from agent.core.events import ErrorEvent, StopReason, ToolCall
 from agent.core.session import Session
 from agent.core.state import AgentState
 from agent.providers.base import ProviderResponse
+
+
+def reasoning_for_history(provider: Any) -> bool | str:
+    """The ``include_reasoning`` value the loop builds the history with.
+
+    ``False`` unless the provider declares ``sends_reasoning``; then ``"turn"``
+    when its ``reasoning_history`` is ``"turn"``, else ``True`` (all of it).
+    ``is True`` / ``== "turn"`` keep duck-typed and mocked providers off.
+    """
+    if getattr(provider, "sends_reasoning", False) is not True:
+        return False
+    return "turn" if getattr(provider, "reasoning_history", "all") == "turn" else True
 
 
 def emit(session: Session, on_event, event) -> None:
@@ -195,3 +208,135 @@ def detect_truncated_tool_call(
                 return tc, truncated_raw
 
     return None
+
+
+# How often in a row the loop compacts and retries after the provider ran out
+# of context; a further overflow is reported as an error.
+MAX_OVERFLOW_RECOVERIES = 2
+
+
+def response_hit_context_limit(response: ProviderResponse, context_window: int) -> bool:
+    """True when the response stopped at the context window, cut off mid-way.
+
+    Some servers (llama.cpp-style engines) end generation silently once input
+    plus output fill the window, returning a tool call without its arguments
+    or an empty answer. A finished text answer that happens to end near the
+    limit is kept.
+    """
+    if context_window <= 0 or not response.meta or not response.meta.usage:
+        return False
+    usage = response.meta.usage
+    used = (
+        usage.get("input_tokens", 0)
+        + usage.get("cache_read_tokens", 0)
+        + usage.get("cache_write_tokens", 0)
+        + usage.get("output_tokens", 0)
+    )
+    if used < context_window - max(256, context_window // 64):
+        return False
+    return (
+        bool(response.tool_calls)
+        or not response.content.strip()
+        or response.stop_reason == StopReason.MAX_TOKENS.value
+    )
+
+
+async def compact_for_overflow(
+    session: Session,
+    provider: Any,
+    config: AgentConfig,
+    on_event,
+    *,
+    include_reasoning: bool | str,
+    overhead_tokens: int,
+    log,
+    log_extra: dict[str, str],
+) -> bool:
+    """Compact after the provider ran out of context; True when the step can be retried.
+
+    Needs ``compaction.enabled``. Cuts inside the latest turn if it has to
+    (``compact_session(overflow=True)``).
+    """
+    if not config.compaction.enabled:
+        return False
+    from agent.core.compaction.compaction import compact_session
+
+    try:
+        result = await compact_session(
+            session,
+            provider,
+            config.effective_context_window(),
+            config.compaction,
+            overflow=True,
+            emit=lambda e: emit(session, on_event, e),
+            include_reasoning=include_reasoning,
+            overhead_tokens=overhead_tokens,
+        )
+    except Exception:
+        log.exception("Compaction after a context overflow failed", extra=log_extra)
+        return False
+    if result is None:
+        log.warning("Context overflow, but there is nothing left to compact", extra=log_extra)
+        return False
+    log.info(
+        "Compacted after a context overflow: %d tokens before, %d events removed",
+        result.tokens_before,
+        result.events_removed,
+        extra=log_extra,
+    )
+    return True
+
+
+async def retry_cut_off_response(
+    session: Session,
+    provider: Any,
+    response: ProviderResponse,
+    provider_ms: float,
+    config: AgentConfig,
+    on_event,
+    *,
+    include_reasoning: bool | str,
+    overhead_tokens: int,
+    log,
+    log_extra: dict[str, str],
+) -> tuple[str, ProviderResponse]:
+    """Drop a response cut off at the context window and compact for a retry.
+
+    Returns ``("accept", response)`` for a response that fit the window;
+    ``("retry", response)`` after the cut-off response was recorded (usage
+    only, no reasoning or tool calls) and the session compacted — run the step
+    again; ``("stop", response)`` when its usage blew the budget; and
+    ``("keep", response)`` when nothing could be compacted — the caller goes
+    on with *response*, whose usage is already recorded (``meta`` is ``None``).
+    """
+    if not response_hit_context_limit(response, config.effective_context_window()):
+        return "accept", response
+    log.warning(
+        "Response cut off at the context window at step %d (%s)",
+        session.step_count,
+        response.meta.usage if response.meta else {},
+        extra=log_extra,
+    )
+    emit_provider_observation(session, on_event, replace(response, reasoning=[]), provider_ms)
+    if apply_usage_and_budget(session, on_event, response, config):
+        return "stop", response
+    emit(
+        session,
+        on_event,
+        ErrorEvent(
+            message="Response cut off at the context limit — compacting and retrying",
+            recoverable=True,
+        ),
+    )
+    if await compact_for_overflow(
+        session,
+        provider,
+        config,
+        on_event,
+        include_reasoning=include_reasoning,
+        overhead_tokens=overhead_tokens,
+        log=log,
+        log_extra=log_extra,
+    ):
+        return "retry", response
+    return "keep", replace(response, meta=None)

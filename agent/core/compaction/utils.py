@@ -87,6 +87,20 @@ def _truncate_for_summary(text: str, max_chars: int) -> str:
     return f"{text[:max_chars]}\n\n[... {remaining} more characters truncated]"
 
 
+def fit_conversation(text: str, max_chars: int) -> str:
+    """Shorten a serialized conversation to *max_chars* by cutting out its middle.
+
+    The start (the task) and the larger, latest part (the current state) stay.
+    """
+    if len(text) <= max_chars:
+        return text
+    head = max_chars // 4
+    tail = max_chars - head
+    removed = len(text) - head - tail
+    marker = f"\n\n[... {removed} characters of the conversation left out ...]\n\n"
+    return f"{text[:head]}{marker}{text[-tail:]}"
+
+
 def serialize_conversation(messages: list[dict[str, Any]]) -> str:
     """Serialize provider messages to labelled text for summarization.
 
@@ -139,9 +153,12 @@ def serialize_conversation(messages: list[dict[str, Any]]) -> str:
                         name = block.get("name", "")
                         args = block.get("input", {})
                         if isinstance(args, dict):
-                            args_str = ", ".join(f"{k}={v!r}" for k, v in args.items())
+                            args_str = ", ".join(
+                                f"{k}={_truncate_for_summary(repr(v), TOOL_RESULT_MAX_CHARS)}"
+                                for k, v in args.items()
+                            )
                         else:
-                            args_str = str(args)
+                            args_str = _truncate_for_summary(str(args), TOOL_RESULT_MAX_CHARS)
                         tool_calls.append(f"{name}({args_str})")
                 if text_parts_a:
                     parts.append(f"[Assistant]: {''.join(text_parts_a)}")

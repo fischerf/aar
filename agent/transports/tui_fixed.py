@@ -177,6 +177,9 @@ class FixedTUIRenderer:
         self._streaming_active = False
         self._stream_in_reasoning = False
         self._panel_thinking_active: bool = False  # True while a step's reasoning is streaming
+        # The step's reasoning was already streamed; skip the ReasoningBlock
+        # that follows the stream so it is not shown twice.
+        self._reasoning_streamed: bool = False
         # Live streaming widget references (app mode only)
         self._current_thinking: ThinkingBlock | None = None
         self._current_answer: AnswerBlock | None = None
@@ -273,6 +276,7 @@ class FixedTUIRenderer:
         # --- Streaming tokens -------------------------------------------------
         if isinstance(event, StreamChunk):
             if event.reasoning_text:
+                self._reasoning_streamed = True
                 if not self._streaming_active:
                     self._streaming_active = True
                     self._stream_in_reasoning = True
@@ -421,7 +425,7 @@ class FixedTUIRenderer:
                 title += f" [{t.tool_error.border_style}]ERROR[/]"
             self._write(
                 Panel(
-                    output,
+                    Text(output),
                     title=title,
                     border_style=ps.border_style,
                     padding=ps.padding,
@@ -438,6 +442,9 @@ class FixedTUIRenderer:
 
         # --- Reasoning block (non-streaming) ----------------------------------
         elif isinstance(event, ReasoningBlock) and event.content:
+            if self._reasoning_streamed:
+                self._reasoning_streamed = False
+                return
             if not self.layout.reasoning.visible:
                 return
             text = event.content
@@ -1244,6 +1251,7 @@ class AarFixedApp(App):
         r._current_thinking = None
         r._current_answer = None
         r._panel_thinking_active = False
+        r._reasoning_streamed = False
         for ev in list(self._session.events):
             try:
                 if isinstance(ev, UserMessage):
@@ -1286,6 +1294,7 @@ class AarFixedApp(App):
         self._renderer._current_thinking = None
         self._renderer._current_answer = None
         self._renderer._panel_thinking_active = False
+        self._renderer._reasoning_streamed = False
         # Clear the thinking panel
         try:
             thinking_panel = self.query_one(ThinkingPanel)

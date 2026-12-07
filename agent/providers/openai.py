@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any, AsyncIterator
 
 import httpx
@@ -10,8 +11,20 @@ import httpx
 from agent.core.config import ProviderConfig
 from agent.core.events import ProviderMeta, StopReason, ToolCall
 from agent.core.multimodal import tool_images_followup_message
-from agent.providers.base import FRAMEWORK_EXTRA_KEYS, Provider, ProviderResponse, StreamDelta
+from agent.providers.base import (
+    FRAMEWORK_EXTRA_KEYS,
+    Provider,
+    ProviderResponse,
+    StreamDelta,
+    reasoning_fields_enabled,
+)
 from agent.providers.errors import translate_provider_errors
+
+
+def _own_server(base_url: str) -> bool:
+    """True for a ``base_url`` other than OpenAI's own API (local or third-party server)."""
+    base_url = base_url.strip()
+    return bool(base_url) and "api.openai.com" not in base_url
 
 
 class OpenAIProvider(Provider):
@@ -28,6 +41,10 @@ class OpenAIProvider(Provider):
         kwargs: dict[str, Any] = {}
         if config.api_key:
             kwargs["api_key"] = config.api_key
+        elif _own_server(config.base_url) and not os.environ.get("OPENAI_API_KEY"):
+            # Local servers (llama.cpp, vLLM, own engines) need no key, but the
+            # SDK refuses to start without one (e.g. `aar acp --base-url …`).
+            kwargs["api_key"] = "not-needed"
         if config.base_url:
             kwargs["base_url"] = config.base_url
         # Timeout: explicit `timeout` beats `read_timeout`.
@@ -54,6 +71,31 @@ class OpenAIProvider(Provider):
         if "supports_reasoning" in self.config.extra:
             return bool(self.config.extra["supports_reasoning"])
         return False
+
+    @property
+    def reads_reasoning_fields(self) -> bool:
+        """``reasoning_content`` / ``reasoning`` in responses become reasoning.
+
+        On unless ``extra.supports_reasoning`` is ``false`` — so a local server
+        works without a profile (e.g. ``aar acp --provider openai --base-url …``).
+        """
+        return reasoning_fields_enabled(self.config)
+
+    @property
+    def sends_reasoning(self) -> bool:
+        # OpenAI-compat servers with visible reasoning (llama.cpp, vLLM, custom
+        # engines) take it back as `reasoning_content`, so the prompt matches
+        # their KV cache; `extra.reasoning_history` picks which of it (all /
+        # current turn / none). Only reasoning the server sent exists in the
+        # history. Without `supports_reasoning` in the profile it is on for
+        # every endpoint except OpenAI's own API, which never returns reasoning
+        # and rejects unknown message fields (a session switched over with
+        # /model may still hold reasoning from a local server).
+        if self.reasoning_history == "none":
+            return False
+        if "supports_reasoning" in self.config.extra:
+            return self.supports_reasoning
+        return _own_server(self.config.base_url)
 
     @property
     def supports_reasoning_effort(self) -> bool:
@@ -158,14 +200,16 @@ class OpenAIProvider(Provider):
 
         content = message.content or ""
         reasoning_blocks: list = []
-        if self.supports_reasoning:
-            from agent.providers._thinking import extract_all, extract_reasoning_content
+        if self.reads_reasoning_fields:
+            from agent.providers._thinking import extract_reasoning_content
 
-            # Check OpenRouter/OpenAI-compat structured fields first
+            # OpenRouter/OpenAI-compat structured fields
             reasoning_blocks = extract_reasoning_content(message)
-            if not reasoning_blocks:
-                # Fall back to extracting raw think tags / channel tokens from content
-                content, reasoning_blocks = extract_all(content)
+        if not reasoning_blocks and self.supports_reasoning:
+            from agent.providers._thinking import extract_all
+
+            # Fall back to extracting raw think tags / channel tokens from content
+            content, reasoning_blocks = extract_all(content)
 
         return ProviderResponse(
             content=content,
@@ -216,7 +260,7 @@ class OpenAIProvider(Provider):
         stream_usage: dict[str, int] = {}
         emitted_tools = False
 
-        from agent.providers._thinking import StreamThinkingRouter
+        from agent.providers._thinking import StreamThinkingRouter, stream_reasoning_delta
 
         router = StreamThinkingRouter() if self.supports_reasoning else None
 
@@ -242,6 +286,9 @@ class OpenAIProvider(Provider):
             reasoning_delta = ""
             if text and router:
                 text, reasoning_delta = router.feed(text)
+            if self.reads_reasoning_fields:
+                # Reasoning streamed in a separate field (reasoning_content / reasoning)
+                reasoning_delta += stream_reasoning_delta(delta)
             if text or reasoning_delta:
                 yield StreamDelta(text=text, reasoning_delta=reasoning_delta)
 
@@ -330,12 +377,12 @@ def _build_messages(messages: list[dict[str, Any]], system: str) -> list[dict[st
         content = msg["content"]
 
         if isinstance(content, str):
-            api_messages.append({"role": role, "content": content})
+            api_messages.append(_with_reasoning({"role": role, "content": content}, msg))
         elif isinstance(content, list):
             # Handle structured content blocks
             if role == "assistant":
                 api_msg = _convert_assistant_blocks(content)
-                api_messages.append(api_msg)
+                api_messages.append(_with_reasoning(api_msg, msg))
             elif role == "user":
                 # Separate tool-result blocks from regular content blocks.
                 tool_results = [b for b in content if b.get("type") == "tool_result"]
@@ -377,6 +424,18 @@ def _build_messages(messages: list[dict[str, Any]], system: str) -> list[dict[st
                         api_messages.append({"role": "user", "content": oai_parts})
 
     return api_messages
+
+
+def _with_reasoning(api_msg: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
+    """Copy ``reasoning_content`` of an assistant message into the wire message.
+
+    The key is only present when the loop built the history with
+    ``include_reasoning`` (see ``Provider.sends_reasoning``).
+    """
+    reasoning = msg.get("reasoning_content")
+    if msg.get("role") == "assistant" and isinstance(reasoning, str) and reasoning:
+        api_msg["reasoning_content"] = reasoning
+    return api_msg
 
 
 def _convert_assistant_blocks(blocks: list[dict[str, Any]]) -> dict[str, Any]:

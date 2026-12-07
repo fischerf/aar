@@ -63,8 +63,14 @@ import httpx
 from agent.core.config import ProviderConfig
 from agent.core.events import ProviderMeta, StopReason, ToolCall
 from agent.core.multimodal import tool_images_followup_message
-from agent.providers.base import Provider, ProviderResponse, StreamDelta
+from agent.providers.base import (
+    Provider,
+    ProviderResponse,
+    StreamDelta,
+    reasoning_fields_enabled,
+)
 from agent.providers.errors import translate_provider_errors
+from agent.providers.openai import _with_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +169,18 @@ class GenericProvider(Provider):
         return bool(self.config.extra.get("supports_reasoning", False))
 
     @property
+    def reads_reasoning_fields(self) -> bool:
+        """``reasoning_content`` / ``reasoning`` in responses become reasoning
+        (unless ``extra.supports_reasoning`` is ``false``)."""
+        return reasoning_fields_enabled(self.config)
+
+    @property
+    def sends_reasoning(self) -> bool:
+        # Same rule as the openai adapter: reasoning the endpoint sent goes
+        # back as `reasoning_content` so its prompt matches its KV cache.
+        return self.reads_reasoning_fields and self.reasoning_history != "none"
+
+    @property
     def supports_vision(self) -> bool:
         # Override via extra={"supports_vision": True/False}.
         if "supports_vision" in self.config.extra:
@@ -226,13 +244,15 @@ class GenericProvider(Provider):
 
         resp = _parse_response(data, self.config.model)
 
-        if self.supports_reasoning and not resp.reasoning:
+        if not resp.reasoning and (self.reads_reasoning_fields or self.supports_reasoning):
             from agent.providers._thinking import extract_all, extract_reasoning_content
 
             first_choice = data.get("choices", [{}])[0]
             message = first_choice.get("message", {})
-            reasoning_blocks = extract_reasoning_content(message)
-            if not reasoning_blocks:
+            reasoning_blocks = (
+                extract_reasoning_content(message) if self.reads_reasoning_fields else []
+            )
+            if not reasoning_blocks and self.supports_reasoning:
                 content, reasoning_blocks = extract_all(resp.content)
                 resp = ProviderResponse(
                     content=content,
@@ -283,7 +303,7 @@ class GenericProvider(Provider):
         stream_model: str = self.config.model
         emitted_tools = False
 
-        from agent.providers._thinking import StreamThinkingRouter
+        from agent.providers._thinking import StreamThinkingRouter, stream_reasoning_delta
 
         router = StreamThinkingRouter() if self.supports_reasoning else None
 
@@ -351,6 +371,8 @@ class GenericProvider(Provider):
                     reasoning_piece: str = ""
                     if text_piece and router:
                         text_piece, reasoning_piece = router.feed(text_piece)
+                    if self.reads_reasoning_fields:
+                        reasoning_piece += stream_reasoning_delta(delta)
                     if text_piece or reasoning_piece:
                         yield StreamDelta(text=text_piece, reasoning_delta=reasoning_piece)
 
@@ -511,12 +533,12 @@ def _build_messages(
         content = msg["content"]
 
         if isinstance(content, str):
-            api_messages.append({"role": role, "content": content})
+            api_messages.append(_with_reasoning({"role": role, "content": content}, msg))
             continue
 
         if isinstance(content, list):
             if role == "assistant":
-                api_messages.append(_convert_assistant_blocks(content))
+                api_messages.append(_with_reasoning(_convert_assistant_blocks(content), msg))
             elif role == "user":
                 tool_results = [b for b in content if b.get("type") == "tool_result"]
                 if tool_results:

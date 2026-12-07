@@ -186,7 +186,52 @@ config = AgentConfig(provider=ProviderConfig(
 ))
 ```
 
-Compatible with any OpenAI-compatible API (Azure, Together, etc.) via `base_url`.
+Compatible with any OpenAI-compatible API (Azure, Together, etc.) via `base_url`. Local servers
+(llama.cpp, vLLM, own engines) need no key: with a `base_url` other than OpenAI's and neither
+`api_key` nor `OPENAI_API_KEY` set, aar sends a placeholder.
+
+### Reasoning in the history
+
+The `openai` and `generic` adapters read the reasoning that local servers and reasoning APIs
+(llama.cpp, vLLM, DeepSeek, custom engines) send in a separate `reasoning_content` or `reasoning`
+field, and send it back with the history: each assistant message carries its reasoning as
+`reasoning_content`. Servers whose chat template renders that reasoning then see the same prompt
+they cached, so each agent step only processes the new part instead of the whole context again.
+
+This needs no profile setting: servers that do not reason never send these fields, so nothing
+goes back to them. The `openai` adapter sends the field back to any `base_url` except OpenAI's
+own API (which rejects unknown message keys); set `extra.supports_reasoning: true` to send it
+there too. `extra.supports_reasoning: false` turns reading and sending off. Splitting
+`<think>…</think>` tags out of the answer text stays opt-in with `supports_reasoning: true`,
+because plain text could contain them.
+
+Which reasoning goes back is set per profile with `extra.reasoning_history`:
+
+| Value | Sends | Use for |
+|-------|-------|---------|
+| `"all"` (default) | the reasoning of every response | DeepSeek's API with tools (it returns HTTP 400 without it); models trained on historical reasoning (Qwen3.6 `preserve_thinking`) |
+| `"turn"` | only the responses after the last user message | servers whose template keeps all reasoning when the model was not trained for it; saves context |
+| `"none"` | nothing | servers that reject the field |
+
+`"turn"` matches the official Qwen3 / Qwen3.5 chat templates, which drop the reasoning of earlier
+turns themselves; internal messages aar adds (recovery nudges, the compaction summary) count as
+user messages there too. On those servers `"all"` and `"turn"` give the same prompt. Whether a
+server renders the reasoning at all is up to its chat template (llama.cpp passes it to the
+template if the template supports it).
+
+Match the server: when it keeps every turn's reasoning (Qwen4 and Qwen3.6 with
+`preserve_thinking`), keep `"all"`. `"turn"` then saves context, but the prompt no longer extends
+the previous one after each user message, so the server processes the whole prompt again — and
+the model loses reasoning it was trained to see.
+
+```json
+"qwen-local": {
+  "name": "openai",
+  "model": "qwen4-35b-a3b",
+  "base_url": "http://127.0.0.1:8085/v1",
+  "extra": { "supports_reasoning": true, "reasoning_history": "all" }
+}
+```
 
 ## Ollama
 

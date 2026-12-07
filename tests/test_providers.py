@@ -1216,6 +1216,130 @@ class TestOpenAIStreamEmitOnce:
         assert done_deltas[0].meta.usage["input_tokens"] == 10
 
 
+class TestOpenAIStreamReasoningField:
+    """Reasoning streamed in ``delta.reasoning_content`` / ``delta.reasoning``
+    (llama.cpp, vLLM, OpenRouter, custom engines) must surface as
+    ``reasoning_delta`` instead of being dropped."""
+
+    def _make_provider(self, supports_reasoning=True, **extra):
+        from agent.providers.openai import OpenAIProvider
+
+        with patch("openai.AsyncOpenAI"):
+            return OpenAIProvider(
+                ProviderConfig(
+                    name="openai",
+                    model="qwen",
+                    api_key="k",
+                    extra={"supports_reasoning": supports_reasoning, **extra},
+                )
+            )
+
+    @staticmethod
+    def _chunk(content=None, finish=None, **fields):
+        from types import SimpleNamespace
+
+        delta = SimpleNamespace(content=content, tool_calls=None, **fields)
+        choice = SimpleNamespace(delta=delta, finish_reason=finish)
+        return SimpleNamespace(choices=[choice], usage=None)
+
+    async def _run(self, provider, chunks):
+        async def _aiter(self):
+            for c in chunks:
+                yield c
+
+        stream_resp = MagicMock()
+        stream_resp.__aiter__ = _aiter
+        provider._client.chat.completions.create = AsyncMock(return_value=stream_resp)
+        return [d async for d in provider.stream([{"role": "user", "content": "hi"}])]
+
+    @pytest.mark.asyncio
+    async def test_reasoning_content_field_is_streamed(self):
+        provider = self._make_provider()
+        chunks = [
+            self._chunk(reasoning_content="Let me "),
+            self._chunk(reasoning_content="think."),
+            self._chunk(content="391"),
+            self._chunk(finish="stop"),
+        ]
+        deltas = await self._run(provider, chunks)
+        assert "".join(d.reasoning_delta for d in deltas) == "Let me think."
+        assert "".join(d.text for d in deltas) == "391"
+
+    @pytest.mark.asyncio
+    async def test_reasoning_field_openrouter_style(self):
+        provider = self._make_provider()
+        chunks = [self._chunk(reasoning="hmm"), self._chunk(content="ok", finish="stop")]
+        deltas = await self._run(provider, chunks)
+        assert "".join(d.reasoning_delta for d in deltas) == "hmm"
+        assert "".join(d.text for d in deltas) == "ok"
+
+    def test_sends_reasoning_follows_supports_reasoning(self):
+        assert self._make_provider(supports_reasoning=True).sends_reasoning is True
+        assert self._make_provider(supports_reasoning=False).sends_reasoning is False
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (None, "all"),
+            ("all", "all"),
+            ("turn", "turn"),
+            ("TURN", "turn"),
+            ("none", "none"),
+            (False, "none"),
+            (True, "all"),
+            ("bogus", "all"),
+        ],
+    )
+    def test_reasoning_history_setting(self, value, expected):
+        extra = {} if value is None else {"reasoning_history": value}
+        provider = self._make_provider(**extra)
+        assert provider.reasoning_history == expected
+        assert provider.sends_reasoning is (expected != "none")
+
+    def test_reasoning_history_never_forwarded(self):
+        from agent.providers.base import FRAMEWORK_EXTRA_KEYS
+
+        assert "reasoning_history" in FRAMEWORK_EXTRA_KEYS
+
+    @pytest.mark.parametrize("module", ["openai", "generic"])
+    def test_reasoning_content_forwarded_on_assistant_messages(self, module):
+        import importlib
+
+        build = importlib.import_module(f"agent.providers.{module}")._build_messages
+        messages = [
+            {"role": "user", "content": "q", "reasoning_content": "never for users"},
+            {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "t1", "name": "f", "input": {}}],
+                "reasoning_content": "plan",
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "r"}],
+            },
+            {"role": "assistant", "content": "done", "reasoning_content": "final thought"},
+            {"role": "assistant", "content": "no reasoning"},
+        ]
+        api = build(messages, "")
+        assert "reasoning_content" not in api[0]
+        assert api[1]["reasoning_content"] == "plan" and api[1]["tool_calls"]
+        assert api[2]["role"] == "tool"
+        assert api[3] == {
+            "role": "assistant",
+            "content": "done",
+            "reasoning_content": "final thought",
+        }
+        assert "reasoning_content" not in api[4]
+
+    @pytest.mark.asyncio
+    async def test_reasoning_field_ignored_without_supports_reasoning(self):
+        provider = self._make_provider(supports_reasoning=False)
+        chunks = [self._chunk(reasoning_content="hidden"), self._chunk(content="ok", finish="stop")]
+        deltas = await self._run(provider, chunks)
+        assert "".join(d.reasoning_delta for d in deltas) == ""
+        assert "".join(d.text for d in deltas) == "ok"
+
+
 # ---------------------------------------------------------------------------
 # Base Provider.stream() fallback — covers providers that don't implement
 # native streaming and rely on the default in agent/providers/base.py.
@@ -1477,6 +1601,20 @@ class TestExtractReasoningContent:
         blocks = extract_reasoning_content({"reasoning_content": "dict thought"})
         assert len(blocks) == 1
         assert "dict thought" in blocks[0].content
+
+    def test_reasoning_field_like_streaming(self):
+        """Non-streamed responses read the same two fields as stream_reasoning_delta()."""
+        from types import SimpleNamespace
+
+        from agent.providers._thinking import extract_reasoning_content
+
+        assert extract_reasoning_content({"reasoning": " vllm thought "})[0].content == (
+            "vllm thought"
+        )
+        msg = SimpleNamespace(reasoning_details=None, reasoning="router thought")
+        assert extract_reasoning_content(msg)[0].content == "router thought"
+        both = SimpleNamespace(reasoning_content="first", reasoning="second")
+        assert extract_reasoning_content(both)[0].content == "first"
 
     def test_empty_message(self):
         from agent.providers._thinking import extract_reasoning_content

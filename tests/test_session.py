@@ -12,6 +12,7 @@ from agent.core.events import (
     ContentBlock,
     ImageURL,
     ImageURLBlock,
+    ReasoningBlock,
     StopReason,
     TextBlock,
     ToolCall,
@@ -161,6 +162,81 @@ class TestToMessages:
     def test_empty_session_returns_empty(self):
         s = Session()
         assert s.to_messages() == []
+
+
+class TestReasoningInHistory:
+    """include_reasoning attaches each response's reasoning to its assistant message."""
+
+    def _session(self) -> Session:
+        # Loop order per step: ReasoningBlock → ToolCall → AssistantMessage → ToolResult
+        s = Session()
+        s.add_user_message("Read test.py")
+        s.append(ReasoningBlock(content="I should read the file."))
+        s.add_tool_call(tool_name="read_file", tool_call_id="tc_1", arguments={"path": "test.py"})
+        s.add_assistant_message("", stop_reason=StopReason.TOOL_USE)
+        s.add_tool_result(tool_call_id="tc_1", tool_name="read_file", output="print('hi')")
+        s.append(ReasoningBlock(content="It prints hi."))
+        s.add_assistant_message("It prints hi.")
+        return s
+
+    def test_default_excludes_reasoning(self):
+        msgs = self._session().to_messages()
+        assert all("reasoning_content" not in m for m in msgs)
+
+    def test_reasoning_attached_to_its_assistant_message(self):
+        msgs = self._session().to_messages(include_reasoning=True)
+        assert [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant"]
+        assert msgs[1]["reasoning_content"] == "I should read the file."
+        assert msgs[1]["content"][0]["type"] == "tool_use"
+        assert msgs[3]["reasoning_content"] == "It prints hi."
+        assert "reasoning_content" not in msgs[0] and "reasoning_content" not in msgs[2]
+
+    def test_response_without_reasoning_gets_none(self):
+        s = Session()
+        s.add_user_message("hi")
+        s.append(ReasoningBlock(content="greeting"))
+        s.add_assistant_message("hello")
+        s.add_user_message("again")
+        s.add_assistant_message("hello again")
+        msgs = s.to_messages(include_reasoning=True)
+        assert msgs[1]["reasoning_content"] == "greeting"
+        assert "reasoning_content" not in msgs[3]
+
+    def _two_turns(self) -> Session:
+        s = self._session()  # turn 1: reasoning on both responses
+        s.add_user_message("Now edit it")
+        s.append(ReasoningBlock(content="Edit the print."))
+        s.add_tool_call(tool_name="edit_file", tool_call_id="tc_2", arguments={"path": "test.py"})
+        s.add_assistant_message("", stop_reason=StopReason.TOOL_USE)
+        s.add_tool_result(tool_call_id="tc_2", tool_name="edit_file", output="Edited")
+        return s
+
+    def test_all_keeps_reasoning_of_earlier_turns(self):
+        for value in (True, "all"):
+            msgs = self._two_turns().to_messages(include_reasoning=value)
+            reasoning = [m.get("reasoning_content") for m in msgs if m["role"] == "assistant"]
+            assert reasoning == ["I should read the file.", "It prints hi.", "Edit the print."]
+
+    def test_turn_keeps_only_reasoning_after_last_user_message(self):
+        msgs = self._two_turns().to_messages(include_reasoning="turn")
+        reasoning = [m.get("reasoning_content") for m in msgs if m["role"] == "assistant"]
+        assert reasoning == [None, None, "Edit the print."]
+
+    def test_turn_boundary_includes_internal_user_messages(self):
+        # An internal nudge is a user message for the chat template too.
+        s = self._two_turns()
+        s.add_user_message("You stopped in the middle of your task.")
+        s.append(ReasoningBlock(content="Continue."))
+        s.add_assistant_message("ok")
+        msgs = s.to_messages(include_reasoning="turn")
+        reasoning = [m.get("reasoning_content") for m in msgs if m["role"] == "assistant"]
+        assert reasoning == [None, None, None, "Continue."]
+
+    def test_turn_without_user_message_keeps_everything(self):
+        s = Session()
+        s.append(ReasoningBlock(content="plan"))
+        s.add_assistant_message("hello")
+        assert s.to_messages(include_reasoning="turn")[0]["reasoning_content"] == "plan"
 
 
 # ---------------------------------------------------------------------------

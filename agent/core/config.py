@@ -734,6 +734,51 @@ class AgentConfig(BaseModel):
             )
 
 
+def _self_hosted(provider: ProviderConfig) -> bool:
+    """A model server the user runs (Ollama, llama.cpp, vLLM, custom engines)."""
+    if provider.name == "ollama":
+        return True
+    base_url = provider.base_url.strip()
+    return (
+        provider.name in ("openai", "generic")
+        and bool(base_url)
+        and "api.openai.com" not in base_url
+    )
+
+
+def apply_standalone_defaults(config: AgentConfig) -> None:
+    """Defaults for ``aar acp`` started without any config file.
+
+    Aar Desktop and editors start aar with ``--provider/--model/--base-url``
+    (and ``--context-window`` when the server reports one) on machines that may
+    have no ``~/.aar/config.json``. The built-in defaults suit library use, not
+    an interactive session: no streaming, and with a known window only hard
+    trimming and 4 096 output tokens — too few for a reasoning model. Here:
+
+    * streaming on;
+    * with a context window: ``summarize`` with compaction (and so the
+      compact-and-retry on overflow);
+    * a self-hosted server with the default ``max_tokens``: a quarter of the
+      window, up to 32 768; ``compaction.reserve_tokens`` keeps room for it.
+    """
+    config.streaming = True
+    if not isinstance(config.provider, ProviderConfig):
+        # A profile key: work on a copy, never on the shared profile.
+        config.provider = config.resolve_provider().model_copy(deep=True)
+    provider = config.provider
+    window = config.effective_context_window()
+    if window <= 0:
+        return
+    config.context_strategy = "summarize"
+    config.compaction.enabled = True
+    default_max = ProviderConfig.model_fields["max_tokens"].default
+    if _self_hosted(provider) and provider.max_tokens == default_max:
+        provider.max_tokens = max(default_max, min(32_768, window // 4))
+    config.compaction.reserve_tokens = max(
+        provider.max_tokens, min(config.compaction.reserve_tokens, window // 4)
+    )
+
+
 def load_config(path: Path) -> AgentConfig:
     """Load and validate an AgentConfig from a JSON file."""
     return AgentConfig.model_validate(json.loads(path.read_text()))

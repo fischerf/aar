@@ -21,6 +21,7 @@ FRAMEWORK_EXTRA_KEYS: frozenset[str] = frozenset(
         "prompt_caching",
         "quota",
         "read_timeout",
+        "reasoning_history",
         "reasoning_levels",
         "supports_audio",
         "supports_reasoning",
@@ -84,6 +85,35 @@ def configured_reasoning_levels(config: ProviderConfig) -> ReasoningLevels | Non
     return ReasoningLevels(levels=[str(v) for v in raw if str(v)])
 
 
+def reasoning_fields_enabled(config: ProviderConfig) -> bool:
+    """Whether an OpenAI-compatible adapter reads ``reasoning_content`` / ``reasoning``.
+
+    These response fields are unambiguous — servers that do not reason never
+    send them — so they are read unless the profile sets
+    ``extra.supports_reasoning: false``. Splitting ``<think>`` tags out of the
+    text stays opt-in (``supports_reasoning: true``): plain text could contain them.
+    """
+    return config.extra.get("supports_reasoning") is not False
+
+
+#: Values of ``extra.reasoning_history``: which earlier reasoning goes back to
+#: the model (see :attr:`Provider.reasoning_history`).
+REASONING_HISTORY_MODES: tuple[str, ...] = ("all", "turn", "none")
+
+
+def configured_reasoning_history(config: ProviderConfig) -> str:
+    """``extra.reasoning_history`` of the profile: ``"all"``, ``"turn"`` or ``"none"``.
+
+    ``false`` means ``"none"`` and ``true`` means ``"all"``; anything missing or
+    unknown is ``"all"``, the behaviour before the setting existed.
+    """
+    raw = config.extra.get("reasoning_history", "all")
+    if raw is False:
+        return "none"
+    value = str(raw).strip().lower()
+    return value if value in REASONING_HISTORY_MODES else "all"
+
+
 @dataclass
 class ProviderCapabilities:
     """Introspectable summary of what a provider supports."""
@@ -123,6 +153,30 @@ class Provider(ABC):
     @property
     def supports_reasoning(self) -> bool:
         return False
+
+    @property
+    def sends_reasoning(self) -> bool:
+        """True when earlier reasoning goes back to the model with the history.
+
+        The loop then builds messages with ``include_reasoning=True``: each
+        assistant message carries its reasoning as ``"reasoning_content"``,
+        and the adapter must forward (or drop) that key itself.
+        :attr:`reasoning_history` says which of it.
+        """
+        return False
+
+    @property
+    def reasoning_history(self) -> str:
+        """Which earlier reasoning goes back when :attr:`sends_reasoning` is on.
+
+        ``"all"`` — every response's reasoning (DeepSeek's API with tools
+        requires it; Qwen3.6 ``preserve_thinking`` is trained on it).
+        ``"turn"`` — only the responses since the last user message, as the
+        Qwen3/Qwen3.5 chat templates render it; saves context on servers whose
+        template keeps everything. ``"none"`` — nothing (``sends_reasoning``
+        is then off). Set per profile as ``extra.reasoning_history``.
+        """
+        return configured_reasoning_history(self.config)
 
     @property
     def supports_reasoning_effort(self) -> bool:

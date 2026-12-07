@@ -526,6 +526,40 @@ falls back to trimming old messages. Every compaction costs one extra model
 call. A second compaction updates the previous summary instead of summarizing
 the summary.
 
+**How the context is measured.** The estimate starts from the provider's real
+token count of the latest request (input plus output) and adds what came after
+it — tool results, new user messages. Counts from before a compaction are
+ignored. Everything else is the `chars / 4` estimate times a calibration factor:
+the latest real input divided by the estimate of what was sent then (messages,
+reasoning that goes back to the model, system prompt and tool schemas). German
+text, code and JSON run at about 3 characters per token, so the factor is often
+1.3–2; it is kept in the session's `metadata["context_scale"]` (1–4). The TUI's
+context bar shows the same number.
+
+**What is kept.** The newest `keep_recent_tokens` stay verbatim, at most half
+of `context_window - reserve_tokens`; otherwise one compaction could leave the
+context above the threshold. The cut goes at the start of a turn (a user
+message). Inside the latest turn — a long agent run on one request — it goes
+between two tool steps, never between a tool call and its result; the user's
+request of that turn then stays verbatim below the summary
+(`## Current user request (verbatim)`), and in the next compaction too. If the
+context is over the threshold although the recent messages fit in
+`keep_recent_tokens`, everything but the latest step is compacted.
+
+**The summary request fits the window.** Long tool arguments are shortened like
+tool results, and when the conversation is still too long for
+`context_window - max(reserve_tokens, max_tokens)`, its middle is left out.
+
+**When the window overflows anyway** (the provider rejects the prompt, or a
+response stops at the window with a tool call without arguments), the loop
+compacts and runs the step again — see
+[Context overflow](agent_loop.md#context-overflow).
+
+Keep `reserve_tokens` at least as large as the profile's `max_tokens` when the
+server counts output into the window (llama.cpp and similar engines): a request
+with 60 000 tokens of input in a 65 536 window leaves the model room for only
+5 000 tokens of output.
+
 Each compaction emits a `CompactionEvent` (`in_progress`, then `completed`,
 `failed` or `cancelled`). ACP editors get it as `compaction_update`, as a
 notice, or as a line of text, depending on what they support (see

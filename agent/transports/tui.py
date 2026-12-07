@@ -61,6 +61,9 @@ class TUIRenderer:
         self.layout = layout or LayoutConfig()
         self._extension_panels: dict[str, Callable[[Console], None]] = {}
         self._streaming_active = False
+        # The step's reasoning was already streamed; skip the ReasoningBlock
+        # that follows the stream so it is not shown twice.
+        self._reasoning_streamed = False
         self._config: AgentConfig | None = config
         # Context-window fill state (updated by ContextWindowEvent each turn)
         self._ctx_tokens: int = 0
@@ -161,6 +164,7 @@ class TUIRenderer:
 
         if isinstance(event, StreamChunk):
             if event.reasoning_text:
+                self._reasoning_streamed = True
                 if not getattr(self, "_thinking_active", False):
                     self._thinking_active = True
                     self.console.print("\n[dim]▸ thinking[/]")
@@ -247,7 +251,7 @@ class TUIRenderer:
                 title += f" [{t.tool_error.border_style}]ERROR[/]"
             self.console.print(
                 Panel(
-                    output,
+                    Text(output),
                     title=title,
                     border_style=ps.border_style,
                     padding=ps.padding,
@@ -257,6 +261,9 @@ class TUIRenderer:
             )
 
         elif isinstance(event, ReasoningBlock) and event.content:
+            if self._reasoning_streamed:
+                self._reasoning_streamed = False
+                return
             if not self.layout.reasoning.visible:
                 return
             self.console.print(

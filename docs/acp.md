@@ -95,6 +95,24 @@ aar acp --log-level debug --log-file /tmp/aar-acp.log
 Logs always go to stderr (or the log file) and never to stdout, so they cannot
 corrupt the JSON-RPC stream that Zed reads.
 
+### Without a config file
+
+When `aar acp` runs with neither `--config` nor `~/.aar/config.json` (Aar Desktop with its
+bundled aar, an editor on a fresh machine), it uses defaults suited to an agent instead of the
+plain built-in ones:
+
+- `streaming: true`;
+- with a known context window (`--context-window`, or the profile's): `context_strategy:
+  "summarize"` and `compaction.enabled: true`, so a long task compacts instead of failing;
+- for self-hosted servers (`ollama`, or `openai` / `generic` with a `base_url` other than
+  OpenAI's) whose `max_tokens` is still the default 4096: `max_tokens` = a quarter of the window,
+  at most 32768, so reasoning models are not cut off mid-thought. `compaction.reserve_tokens`
+  is raised to at least `max_tokens`.
+
+Reasoning from OpenAI-compatible servers works without a profile too
+(see [Reasoning in the history](providers.md#reasoning-in-the-history)). With a config file
+nothing of this applies; the file is used as written.
+
 ---
 
 ## 2. Other ACP-compatible editors

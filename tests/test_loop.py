@@ -1508,3 +1508,75 @@ class TestBlockedToolCallMessageOrder:
         assert len(results) == 1
         assert results[0].is_error is True
         assert "Blocked by extension" in results[0].output
+
+
+# ---------------------------------------------------------------------------
+# Reasoning goes back with the history when the provider asks for it
+# ---------------------------------------------------------------------------
+
+
+class _ReasoningEchoProvider(MockProvider):
+    """MockProvider that declares ``sends_reasoning``."""
+
+    @property
+    def sends_reasoning(self) -> bool:
+        return True
+
+
+def _tool_step_with_reasoning(reasoning: str) -> ProviderResponse:
+    return ProviderResponse(
+        content="",
+        tool_calls=[ToolCall(tool_name="echo", tool_call_id="tc_r1", arguments={"message": "x"})],
+        stop_reason="tool_use",
+        reasoning=[ReasoningBlock(content=reasoning)],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sends", [True, False])
+async def test_reasoning_sent_back_only_when_provider_asks(sends, tool_registry, default_config):
+    provider = _ReasoningEchoProvider() if sends else MockProvider()
+    provider.enqueue(_tool_step_with_reasoning("call echo first"))
+    provider.enqueue_text("done")
+    session = Session()
+    session.add_user_message("go")
+
+    executor = ToolExecutor(tool_registry, ToolConfig(), SafetyConfig())
+    await run_loop(session, provider, executor, default_config)
+
+    second_call = provider.call_history[1]["messages"]
+    assistant = [m for m in second_call if m["role"] == "assistant"]
+    assert len(assistant) == 1
+    if sends:
+        assert assistant[0]["reasoning_content"] == "call echo first"
+    else:
+        assert "reasoning_content" not in assistant[0]
+
+
+class _TurnReasoningProvider(_ReasoningEchoProvider):
+    """Declares ``reasoning_history = "turn"``."""
+
+    @property
+    def reasoning_history(self) -> str:
+        return "turn"
+
+
+@pytest.mark.asyncio
+async def test_turn_reasoning_history_drops_earlier_turns(tool_registry, default_config):
+    provider = _TurnReasoningProvider()
+    provider.enqueue(_tool_step_with_reasoning("first turn plan"))
+    provider.enqueue_text("done")
+    provider.enqueue(_tool_step_with_reasoning("second turn plan"))
+    provider.enqueue_text("done again")
+    executor = ToolExecutor(tool_registry, ToolConfig(), SafetyConfig())
+
+    session = Session()
+    session.add_user_message("go")
+    await run_loop(session, provider, executor, default_config)
+    session.add_user_message("again")
+    await run_loop(session, provider, executor, default_config)
+
+    # Fourth request: second turn, after its tool step.
+    last_call = provider.call_history[3]["messages"]
+    reasoning = [m.get("reasoning_content") for m in last_call if m["role"] == "assistant"]
+    assert reasoning == [None, None, "second turn plan"]

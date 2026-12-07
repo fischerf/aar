@@ -11,6 +11,7 @@ after compaction the session events are updated in-place.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from agent.core.compaction.utils import (
     compute_file_lists,
     create_file_ops,
     extract_file_ops_from_message,
+    fit_conversation,
     format_file_operations,
     serialize_conversation,
 )
@@ -29,6 +31,7 @@ from agent.core.events import (
     CompactionEvent,
     Event,
     ProviderMeta,
+    ReasoningBlock,
     ToolCall,
     ToolResult,
     UserMessage,
@@ -44,12 +47,20 @@ logger = logging.getLogger(__name__)
 
 # ── Token Estimation ─────────────────────────────────────────────────────
 
+# Bounds for the calibration factor between the chars/4 estimate and the
+# provider's real token count. German text, code and JSON run at ~3 chars per
+# token, so real counts are often 1.3-2x the estimate; the cap keeps one odd
+# reading (a tiny history next to a large system prompt) from running away.
+MIN_CONTEXT_SCALE = 1.0
+MAX_CONTEXT_SCALE = 4.0
+
 
 def estimate_message_tokens(message: dict[str, Any]) -> int:
     """Estimate token count for a single provider message dict (chars / 4).
 
-    This is a fast heuristic, not an exact count.  It intentionally
-    over-estimates so compaction triggers slightly early rather than late.
+    This is a fast heuristic, not an exact count; :func:`context_scale`
+    calibrates it against the provider's real counts. Reasoning sent back as
+    ``reasoning_content`` (see ``Provider.sends_reasoning``) counts too.
     """
     chars = 0
     content = message.get("content", "")
@@ -70,11 +81,18 @@ def estimate_message_tokens(message: dict[str, Any]) -> int:
                 chars += 4800 * len(block.get("images") or [])
             elif btype in ("image", "image_url"):
                 chars += 4800  # ~1 200 tokens per image
+    reasoning = message.get("reasoning_content")
+    if isinstance(reasoning, str):
+        chars += len(reasoning)
     return max(1, chars // 4)
 
 
-def estimate_event_tokens(event: Event) -> int:
-    """Estimate tokens for a single session event (chars / 4)."""
+def estimate_event_tokens(event: Event, *, include_reasoning: bool = False) -> int:
+    """Estimate tokens for a single session event (chars / 4).
+
+    A :class:`ReasoningBlock` counts only with *include_reasoning* — when the
+    provider gets it back with the history.
+    """
     if isinstance(event, UserMessage):
         if event.is_multimodal:
             chars = sum(len(getattr(p, "text", "")) for p in event.parts)
@@ -86,9 +104,21 @@ def estimate_event_tokens(event: Event) -> int:
         chars = len(event.tool_name) + len(str(event.arguments))
     elif isinstance(event, ToolResult):
         chars = len(event.output) + 4800 * len(event.images)
+    elif isinstance(event, ReasoningBlock) and include_reasoning:
+        chars = len(event.content)
     else:
         return 0
     return max(1, chars // 4)
+
+
+def estimate_overhead_tokens(
+    system_prompt: str = "", tool_schemas: list[dict] | None = None
+) -> int:
+    """Estimate (chars / 4) of what every request carries besides the messages."""
+    chars = len(system_prompt or "")
+    if tool_schemas:
+        chars += len(json.dumps(tool_schemas, ensure_ascii=False))
+    return chars // 4
 
 
 def estimate_context_tokens(
@@ -102,15 +132,114 @@ def estimate_context_tokens(
     preferred.  Otherwise falls back to the chars/4 heuristic.
     """
     if last_usage:
-        total = (
-            last_usage.get("input_tokens", 0)
-            + last_usage.get("output_tokens", 0)
-            + last_usage.get("cache_read_tokens", 0)
-            + last_usage.get("cache_write_tokens", 0)
-        )
+        total = _usage_total(last_usage)
         if total > 0:
             return total
     return sum(estimate_message_tokens(m) for m in messages)
+
+
+def _usage_input(usage: dict[str, int]) -> int:
+    return (
+        usage.get("input_tokens", 0)
+        + usage.get("cache_read_tokens", 0)
+        + usage.get("cache_write_tokens", 0)
+    )
+
+
+def _usage_total(usage: dict[str, int]) -> int:
+    return _usage_input(usage) + usage.get("output_tokens", 0)
+
+
+def _reasoning_from(events: list[Event], include_reasoning: bool | str) -> int:
+    """Index from which ReasoningBlocks go back to the model (``len`` = none)."""
+    if not include_reasoning:
+        return len(events)
+    if include_reasoning == "turn":
+        for i in range(len(events) - 1, -1, -1):
+            if isinstance(events[i], UserMessage):
+                return i
+    return 0
+
+
+def _last_fresh_usage(events: list[Event]) -> tuple[int, dict[str, int]] | None:
+    """Index and usage of the latest request made since the last compaction.
+
+    Usage reported before a compaction describes a context that no longer
+    exists, so it is ignored.
+    """
+    for i in range(len(events) - 1, -1, -1):
+        event = events[i]
+        if isinstance(event, CompactionEvent) and event.status == "completed":
+            return None
+        if isinstance(event, ProviderMeta) and event.usage and _usage_input(event.usage) > 0:
+            return i, event.usage
+    return None
+
+
+def context_scale(
+    session: "Session",
+    *,
+    include_reasoning: bool | str = False,
+    overhead_tokens: int = 0,
+) -> float:
+    """Factor between the chars/4 estimate and the provider's real token count.
+
+    Compares the real input of the latest request with the estimate of what was
+    sent then (messages plus *overhead_tokens* for system prompt and tool
+    schemas). The value is kept in ``session.metadata["context_scale"]`` for the
+    steps right after a compaction, when no fresh count exists yet.
+    """
+    from agent.core.session import events_to_messages
+
+    stored = session.metadata.get("context_scale", MIN_CONTEXT_SCALE)
+    try:
+        stored = min(MAX_CONTEXT_SCALE, max(MIN_CONTEXT_SCALE, float(stored)))
+    except (TypeError, ValueError):
+        stored = MIN_CONTEXT_SCALE
+    fresh = _last_fresh_usage(session.events)
+    if fresh is None:
+        return stored
+    index, usage = fresh
+    sent = events_to_messages(session.events[:index], include_reasoning=include_reasoning)
+    estimate = overhead_tokens + sum(estimate_message_tokens(m) for m in sent)
+    if estimate <= 0:
+        return stored
+    scale = min(MAX_CONTEXT_SCALE, max(MIN_CONTEXT_SCALE, _usage_input(usage) / estimate))
+    session.metadata["context_scale"] = round(scale, 3)
+    return scale
+
+
+def estimate_session_context(
+    session: "Session",
+    *,
+    include_reasoning: bool | str = False,
+    overhead_tokens: int = 0,
+    messages: list[dict[str, Any]] | None = None,
+) -> int:
+    """Tokens the next request will carry, as close to the provider's count as possible.
+
+    With a request since the last compaction: its real input and output plus
+    the estimate of what came after it (tool results, user messages), scaled
+    by :func:`context_scale`. Otherwise the scaled estimate of *messages*
+    (default: the session's) plus *overhead_tokens*.
+    """
+    scale = context_scale(
+        session, include_reasoning=include_reasoning, overhead_tokens=overhead_tokens
+    )
+    events = session.events
+    fresh = _last_fresh_usage(events)
+    if fresh is not None:
+        index, usage = fresh
+        added = sum(
+            estimate_event_tokens(e)
+            for e in events[index + 1 :]
+            if isinstance(e, (ToolResult, UserMessage))
+        )
+        return _usage_total(usage) + int(added * scale)
+    if messages is None:
+        messages = session.to_messages(include_reasoning=include_reasoning)
+    estimate = overhead_tokens + sum(estimate_message_tokens(m) for m in messages)
+    return int(estimate * scale)
 
 
 # ── Compaction Trigger ───────────────────────────────────────────────────
@@ -127,39 +256,87 @@ def should_compact(
     return context_tokens > context_window - reserve_tokens
 
 
+def effective_keep_recent(config: "CompactionConfig", context_window: int) -> int:
+    """``keep_recent_tokens``, at most half of what fits below the threshold.
+
+    Otherwise a compaction can leave the context above the threshold — e.g.
+    ``keep_recent_tokens`` 24 000 next to a 65 536 window with 32 768 reserved.
+    """
+    keep = config.keep_recent_tokens
+    if context_window > 0:
+        keep = min(keep, max(1, (context_window - config.reserve_tokens) // 2))
+    return keep
+
+
 # ── Cut-point Detection ─────────────────────────────────────────────────
+
+
+def step_boundaries(events: list[Event]) -> list[int]:
+    """Indexes where the event list can be cut without breaking a tool exchange.
+
+    A cut at ``j`` is safe when every tool call before ``j`` has its result
+    before ``j`` too — then neither side starts with an orphaned tool result
+    or ends with a tool call that has none. Index 0 is never a boundary.
+    """
+    boundaries: list[int] = []
+    pending: set[str] = set()
+    for j, event in enumerate(events):
+        if j > 0 and not pending and not isinstance(event, ToolResult):
+            boundaries.append(j)
+        if isinstance(event, ToolCall):
+            pending.add(event.tool_call_id)
+        elif isinstance(event, ToolResult):
+            pending.discard(event.tool_call_id)
+    return boundaries
 
 
 def find_event_cut_point(
     events: list[Event],
     keep_recent_tokens: int,
+    *,
+    include_reasoning: bool | str = False,
+    scale: float = 1.0,
 ) -> int:
     """Find the event index from which to start keeping events.
 
-    Walks backwards through events, accumulating estimated tokens.
-    Stops when ``keep_recent_tokens`` is exceeded and returns the
-    nearest *UserMessage* boundary (the start of a turn) — this
-    guarantees we never cut in the middle of a tool-call/result cycle.
+    Walks backwards through events, accumulating estimated tokens (times
+    *scale*, see :func:`context_scale`; reasoning counts when it goes back to
+    the model). Once ``keep_recent_tokens`` is reached it cuts at the nearest
+    user message at or after that point (the start of a turn). Inside the
+    latest turn, which has no later user message, it cuts at the nearest step
+    boundary instead (see :func:`step_boundaries`), and when even the latest
+    step is larger, before that step — never inside a tool-call/result exchange.
 
     Returns 0 when everything fits (nothing to compact).
     """
     if len(events) <= 2:
         return 0
 
-    accumulated = 0
+    reasoning_from = _reasoning_from(events, include_reasoning)
+    accumulated = 0.0
 
     for i in range(len(events) - 1, -1, -1):
-        accumulated += estimate_event_tokens(events[i])
+        accumulated += scale * estimate_event_tokens(
+            events[i], include_reasoning=i >= reasoning_from
+        )
 
         if accumulated >= keep_recent_tokens:
-            # Walk forward from *i* to find the nearest UserMessage boundary
-            for j in range(i, len(events)):
+            for j in range(max(i, 1), len(events)):
                 if isinstance(events[j], UserMessage):
                     return j
-            # No UserMessage found after i — try cutting at i itself
-            return i
+            boundaries = step_boundaries(events)
+            later = [j for j in boundaries if j >= i]
+            if later:
+                return later[0]
+            return boundaries[-1] if boundaries else 0
 
     return 0  # everything fits
+
+
+def latest_step_boundary(events: list[Event]) -> int:
+    """The last safe cut: everything before the latest step (0 if none)."""
+    boundaries = step_boundaries(events)
+    return boundaries[-1] if boundaries else 0
 
 
 # ── Summarization Prompts ────────────────────────────────────────────────
@@ -242,12 +419,17 @@ async def generate_summary(
     reserve_tokens: int = 16_384,
     previous_summary: str | None = None,
     instructions: str = "",
+    max_chars: int = 0,
 ) -> str:
     """Call the LLM to produce a structured summary of the given messages.
 
     *instructions* is extra guidance from the user (``/compact <focus>``).
+    *max_chars* (0 = no limit) caps the serialized conversation so the summary
+    request itself fits the context window; the middle is shortened first.
     """
     conversation_text = serialize_conversation(messages_to_summarize)
+    if max_chars > 0:
+        conversation_text = fit_conversation(conversation_text, max_chars)
 
     prompt_parts = [f"<conversation>\n{conversation_text}\n</conversation>\n"]
     if previous_summary:
@@ -271,13 +453,41 @@ async def generate_summary(
 
 # ── Session-level Compaction ─────────────────────────────────────────────
 
+# Tokens set aside for the summary prompt and system prompt of the summary call.
+_SUMMARY_PROMPT_TOKENS = 2_000
 
-def _get_last_usage(session: "Session") -> dict[str, int] | None:
-    """Extract the most recent ProviderMeta usage from session events."""
-    for event in reversed(session.events):
-        if isinstance(event, ProviderMeta) and event.usage:
-            return event.usage
-    return None
+
+# Longest verbatim user request carried into a summary.
+_REQUEST_MAX_CHARS = 8_000
+
+
+def _is_user_request(event: Event) -> bool:
+    """A message the user typed (not a compaction summary or an internal nudge)."""
+    return (
+        isinstance(event, UserMessage)
+        and not event.data.get("compaction_id")
+        and not event.data.get("internal")
+    )
+
+
+def _cut_off_request(session: "Session", cut_index: int) -> str:
+    """The user's current request when the cut falls inside its turn, else ``""``.
+
+    It stays verbatim next to the summary, so a long turn compacted in the
+    middle keeps the exact task. Without a request in the events (an earlier
+    compaction already took it) the stored one carries over.
+    """
+    events = session.events
+    for i in range(len(events) - 1, -1, -1):
+        event = events[i]
+        if isinstance(event, UserMessage) and _is_user_request(event):
+            if i >= cut_index:
+                return ""
+            text = event.content or "\n".join(
+                t for t in (getattr(p, "text", "") for p in event.parts) if t
+            )
+            return text[:_REQUEST_MAX_CHARS]
+    return str(session.metadata.get("compaction_request", ""))
 
 
 def _last_turn_start(events: list[Event]) -> int:
@@ -289,6 +499,24 @@ def _last_turn_start(events: list[Event]) -> int:
     return 0
 
 
+def _summary_max_chars(
+    provider: "Provider",
+    context_window: int,
+    config: "CompactionConfig",
+    scale: float,
+    previous_summary: str | None,
+) -> int:
+    """Characters of conversation the summary request can carry (0 = no limit)."""
+    if context_window <= 0:
+        return 0
+    max_tokens = getattr(getattr(provider, "config", None), "max_tokens", 0)
+    output = max(config.reserve_tokens, max_tokens if isinstance(max_tokens, int) else 0)
+    budget = context_window - output - _SUMMARY_PROMPT_TOKENS
+    budget -= int(len(previous_summary or "") / 4 * scale)
+    # Real tokens -> chars: the estimate is chars / 4, real tokens are scale * that.
+    return max(8_000, int(budget * 4 / scale * 0.9))
+
+
 async def compact_session(
     session: "Session",
     provider: "Provider",
@@ -296,18 +524,28 @@ async def compact_session(
     config: "CompactionConfig",
     *,
     force: bool = False,
+    overflow: bool = False,
     instructions: str = "",
     emit: Callable[[Event], None] | None = None,
+    include_reasoning: bool | str = False,
+    overhead_tokens: int = 0,
 ) -> CompactionResult | None:
     """Check if compaction is needed and apply it to the session.
 
-    Inspects the current session events, estimates context token usage,
-    and — when the context exceeds ``context_window - reserve_tokens`` —
-    generates an LLM summary of older messages and replaces them in
-    ``session.events``.
+    Estimates the context the next request carries (the provider's real count
+    of the latest request plus what came after it, see
+    :func:`estimate_session_context`) and — above ``context_window -
+    reserve_tokens`` — generates an LLM summary of older messages and replaces
+    them in ``session.events``. When the latest ``keep_recent_tokens`` alone
+    are already too much, it keeps only the latest step.
 
     *force* compacts regardless of the threshold (``/compact``): it keeps the
     last ``keep_recent_tokens`` verbatim, or at least the latest turn.
+    *overflow* is the loop's recovery after the provider rejected the request
+    as too long (or cut a response off at the window): like *force*, but it
+    may cut inside the latest turn. *include_reasoning* and *overhead_tokens*
+    describe the requests the loop sends (see ``Provider.sends_reasoning``,
+    :func:`estimate_overhead_tokens`).
     *instructions* is passed on to the summary prompt. *emit* receives a
     :class:`~agent.core.events.CompactionEvent` when the compaction starts and
     one when it ends (``completed``, ``failed`` or ``cancelled``); on failure
@@ -318,20 +556,48 @@ async def compact_session(
     """
     from agent.core.session import events_to_messages
 
-    messages = session.to_messages()
+    messages = session.to_messages(include_reasoning=include_reasoning)
+    scale = context_scale(
+        session, include_reasoning=include_reasoning, overhead_tokens=overhead_tokens
+    )
+    ctx_tokens = estimate_session_context(
+        session,
+        include_reasoning=include_reasoning,
+        overhead_tokens=overhead_tokens,
+        messages=messages,
+    )
 
-    # Estimate current context size
-    last_usage = _get_last_usage(session)
-    ctx_tokens = estimate_context_tokens(messages, last_usage)
-
-    if not force and not should_compact(ctx_tokens, context_window, config.reserve_tokens):
+    over = should_compact(ctx_tokens, context_window, config.reserve_tokens)
+    if not (force or overflow or over):
         return None
 
     # Find where to cut in the event list
-    cut_index = find_event_cut_point(session.events, config.keep_recent_tokens)
-    if cut_index <= 0 and force:
+    cut_index = find_event_cut_point(
+        session.events,
+        effective_keep_recent(config, context_window),
+        include_reasoning=include_reasoning,
+        scale=scale,
+    )
+    if cut_index <= 0 and (force or overflow):
         cut_index = _last_turn_start(session.events)
+    if cut_index <= 0 and (overflow or over):
+        # Over the window by the provider's count although the latest messages
+        # fit in keep_recent_tokens by the estimate: keep only the latest step.
+        cut_index = latest_step_boundary(session.events)
+        if cut_index > 0:
+            logger.warning(
+                "Context at %d of %d tokens, but the recent messages fit in "
+                "keep_recent_tokens: compacting all but the latest step",
+                ctx_tokens,
+                context_window,
+            )
     if cut_index <= 0:
+        if over:
+            logger.warning(
+                "Context at %d of %d tokens, but there is nothing to compact",
+                ctx_tokens,
+                context_window,
+            )
         return None
 
     # Retrieve previous summary for iterative update
@@ -380,6 +646,7 @@ async def compact_session(
             reserve_tokens=config.reserve_tokens,
             previous_summary=previous_summary,
             instructions=instructions,
+            max_chars=_summary_max_chars(provider, context_window, config, scale, previous_summary),
         )
         if not summary.strip():
             raise RuntimeError("the model returned an empty summary")
@@ -400,19 +667,23 @@ async def compact_session(
     # Apply compaction to the session. The cut index refers to session.events
     # as it was before the in_progress event was appended at the end.
     events_removed = cut_index
+    request = _cut_off_request(session, cut_index)
     summary_content = (
         f"[Context from earlier conversation — "
         f"{ctx_tokens} estimated tokens compacted]\n\n"
         f"{summary}"
     )
+    if request:
+        summary_content += f"\n\n## Current user request (verbatim)\n{request}"
     session.apply_compaction(cut_index, summary_content, compaction_id=compaction_id)
     session.metadata["compaction_summary"] = summary
+    session.metadata["compaction_request"] = request
     # ctx_tokens may be the provider's real count (system prompt and tool
     # schemas included); take off only what the messages shrank by.
     saved = sum(estimate_message_tokens(m) for m in messages) - sum(
-        estimate_message_tokens(m) for m in session.to_messages()
+        estimate_message_tokens(m) for m in session.to_messages(include_reasoning=include_reasoning)
     )
-    tokens_after = max(0, ctx_tokens - saved)
+    tokens_after = max(0, ctx_tokens - int(saved * scale))
 
     logger.info(
         "Compaction complete: %d events removed, summary stored",
