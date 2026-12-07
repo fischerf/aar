@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from rich.markup import escape
+
 from agent.transports.themes.builtin import DEFAULT_THEME
 from agent.transports.themes.models import Theme
 
@@ -36,6 +38,7 @@ _LARGE_VALUE_KEYS = {"content", "old_string", "new_string", "file_text", "new_co
 def _format_args(
     arguments: dict[str, Any], verbose: bool = False, theme: Theme | None = None
 ) -> str:
+    """Return Rich markup for tool arguments; keys and values are escaped."""
     t = theme or DEFAULT_THEME
     lines = []
     for k, v in arguments.items():
@@ -43,9 +46,9 @@ def _format_args(
         if len(val) > 300:
             val = val[:300] + "..."
         if verbose and _looks_like_path(val):
-            lines.append(f"[bold]{k}:[/] [{t.path_highlight}]{val}[/]")
+            lines.append(f"[bold]{escape(k)}:[/] [{t.path_highlight}]{escape(val)}[/]")
         else:
-            lines.append(f"[bold]{k}:[/] {val}")
+            lines.append(f"[bold]{escape(k)}:[/] {escape(val)}")
     return "\n".join(lines) if lines else "(no arguments)"
 
 
@@ -56,17 +59,22 @@ def _format_approval_args(arguments: dict[str, Any], max_len: int = _APPROVAL_MA
     displayed above the approval widget.  For known large-content keys the
     value is replaced with a byte-length note; other values are truncated to
     *max_len* characters.
+
+    The result is Rich markup (callers embed it in a markup string), so keys
+    and values are escaped: a command containing ``[...]`` must be shown as
+    is, not swallowed as a style tag.
     """
     lines: list[str] = []
     for k, v in arguments.items():
         val = str(v)
+        key = escape(k)
         if k in _LARGE_VALUE_KEYS and len(val) > max_len:
             n_lines = val.count("\n") + 1
-            lines.append(f"  {k}: ({len(val)} chars, {n_lines} lines — shown above)")
+            lines.append(f"  {key}: ({len(val)} chars, {n_lines} lines — shown above)")
         elif len(val) > max_len:
-            lines.append(f"  {k}: {val[:max_len]}…")
+            lines.append(f"  {key}: {escape(val[:max_len])}…")
         else:
-            lines.append(f"  {k}: {val}")
+            lines.append(f"  {key}: {escape(val)}")
     return "\n".join(lines) if lines else "  (no arguments)"
 
 

@@ -11,6 +11,7 @@ from typing import Any, Optional
 import typer
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
@@ -251,11 +252,14 @@ def _looks_like_path(s: str) -> bool:
 
 def _make_event_handler(verbose: bool = False):
     """Return an event handler callback, optionally with richer feedback."""
-    _streaming_state = {"active": False, "thinking": False}
+    # reasoning_streamed: the step's reasoning was already printed live, so the
+    # ReasoningBlock emitted after the stream must not print it a second time.
+    _streaming_state = {"active": False, "thinking": False, "reasoning_streamed": False}
 
     def _handler(event: Event) -> None:
         if isinstance(event, StreamChunk):
             if event.reasoning_text:
+                _streaming_state["reasoning_streamed"] = True
                 if not _streaming_state["thinking"]:
                     _streaming_state["thinking"] = True
                     console.print("\n[dim]▸ thinking[/]")
@@ -298,9 +302,11 @@ def _make_event_handler(verbose: bool = False):
                     if len(val) > 200:
                         val = val[:200] + "..."
                     if verbose and _looks_like_path(val):
-                        console.print(f"  [dim]{k}:[/] [bold blue]{val}[/]", highlight=False)
+                        console.print(
+                            f"  [dim]{escape(k)}:[/] [bold blue]{escape(val)}[/]", highlight=False
+                        )
                     else:
-                        console.print(f"  [dim]{k}:[/] {val}", highlight=False)
+                        console.print(f"  [dim]{escape(k)}:[/] {escape(val)}", highlight=False)
         elif isinstance(event, ToolResult):
             style = "red" if event.is_error else "green"
             output = event.output
@@ -311,11 +317,16 @@ def _make_event_handler(verbose: bool = False):
             else:
                 duration = ""
             console.print(
-                Panel(output, title=f"Result: {event.tool_name}{duration}", border_style=style)
+                Panel(
+                    Text(output), title=f"Result: {event.tool_name}{duration}", border_style=style
+                )
             )
         elif isinstance(event, ReasoningBlock) and event.content:
+            if _streaming_state["reasoning_streamed"]:
+                _streaming_state["reasoning_streamed"] = False
+                return
             console.print("\n[dim]▸ thinking[/]")
-            console.print(f"[dim italic]{event.content}[/]")
+            console.print(Text(event.content, style="dim italic"))
         elif isinstance(event, ErrorEvent):
             hint = (
                 "\n[dim]You can type your message again to retry.[/]" if event.recoverable else ""
