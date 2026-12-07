@@ -216,7 +216,7 @@ class OpenAIProvider(Provider):
         stream_usage: dict[str, int] = {}
         emitted_tools = False
 
-        from agent.providers._thinking import StreamThinkingRouter
+        from agent.providers._thinking import StreamThinkingRouter, stream_reasoning_delta
 
         router = StreamThinkingRouter() if self.supports_reasoning else None
 
@@ -242,6 +242,9 @@ class OpenAIProvider(Provider):
             reasoning_delta = ""
             if text and router:
                 text, reasoning_delta = router.feed(text)
+            if router:
+                # Reasoning streamed in a separate field (reasoning_content / reasoning)
+                reasoning_delta += stream_reasoning_delta(delta)
             if text or reasoning_delta:
                 yield StreamDelta(text=text, reasoning_delta=reasoning_delta)
 

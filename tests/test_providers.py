@@ -1216,6 +1216,72 @@ class TestOpenAIStreamEmitOnce:
         assert done_deltas[0].meta.usage["input_tokens"] == 10
 
 
+class TestOpenAIStreamReasoningField:
+    """Reasoning streamed in ``delta.reasoning_content`` / ``delta.reasoning``
+    (llama.cpp, vLLM, OpenRouter, custom engines) must surface as
+    ``reasoning_delta`` instead of being dropped."""
+
+    def _make_provider(self, supports_reasoning=True):
+        from agent.providers.openai import OpenAIProvider
+
+        with patch("openai.AsyncOpenAI"):
+            return OpenAIProvider(
+                ProviderConfig(
+                    name="openai",
+                    model="qwen",
+                    api_key="k",
+                    extra={"supports_reasoning": supports_reasoning},
+                )
+            )
+
+    @staticmethod
+    def _chunk(content=None, finish=None, **fields):
+        from types import SimpleNamespace
+
+        delta = SimpleNamespace(content=content, tool_calls=None, **fields)
+        choice = SimpleNamespace(delta=delta, finish_reason=finish)
+        return SimpleNamespace(choices=[choice], usage=None)
+
+    async def _run(self, provider, chunks):
+        async def _aiter(self):
+            for c in chunks:
+                yield c
+
+        stream_resp = MagicMock()
+        stream_resp.__aiter__ = _aiter
+        provider._client.chat.completions.create = AsyncMock(return_value=stream_resp)
+        return [d async for d in provider.stream([{"role": "user", "content": "hi"}])]
+
+    @pytest.mark.asyncio
+    async def test_reasoning_content_field_is_streamed(self):
+        provider = self._make_provider()
+        chunks = [
+            self._chunk(reasoning_content="Let me "),
+            self._chunk(reasoning_content="think."),
+            self._chunk(content="391"),
+            self._chunk(finish="stop"),
+        ]
+        deltas = await self._run(provider, chunks)
+        assert "".join(d.reasoning_delta for d in deltas) == "Let me think."
+        assert "".join(d.text for d in deltas) == "391"
+
+    @pytest.mark.asyncio
+    async def test_reasoning_field_openrouter_style(self):
+        provider = self._make_provider()
+        chunks = [self._chunk(reasoning="hmm"), self._chunk(content="ok", finish="stop")]
+        deltas = await self._run(provider, chunks)
+        assert "".join(d.reasoning_delta for d in deltas) == "hmm"
+        assert "".join(d.text for d in deltas) == "ok"
+
+    @pytest.mark.asyncio
+    async def test_reasoning_field_ignored_without_supports_reasoning(self):
+        provider = self._make_provider(supports_reasoning=False)
+        chunks = [self._chunk(reasoning_content="hidden"), self._chunk(content="ok", finish="stop")]
+        deltas = await self._run(provider, chunks)
+        assert "".join(d.reasoning_delta for d in deltas) == ""
+        assert "".join(d.text for d in deltas) == "ok"
+
+
 # ---------------------------------------------------------------------------
 # Base Provider.stream() fallback — covers providers that don't implement
 # native streaming and rely on the default in agent/providers/base.py.

@@ -10,7 +10,8 @@ Both formats are handled for:
   :func:`extract_channel_tokens`
 * Streaming responses via :class:`StreamThinkingRouter` (stateful, chunk-safe)
 * OpenAI-compat/OpenRouter API response objects via
-  :func:`extract_reasoning_content`
+  :func:`extract_reasoning_content`, and their streaming deltas via
+  :func:`stream_reasoning_delta`
 """
 
 from __future__ import annotations
@@ -145,6 +146,24 @@ def extract_reasoning_content(message: Any) -> list:
                 return [ReasoningBlock(content="\n".join(parts))]
 
     return []
+
+
+def stream_reasoning_delta(delta: Any) -> str:
+    """Return the reasoning text carried by one streaming ``delta``, or ``""``.
+
+    OpenAI-compat servers (llama.cpp, vLLM, DeepSeek, custom engines) stream
+    reasoning in a separate ``delta.reasoning_content`` field; OpenRouter and
+    newer vLLM use ``delta.reasoning``.  Works for SDK objects (extra fields
+    are exposed as attributes) and for raw JSON dicts.  Non-string values are
+    ignored.
+    """
+    if delta is None:
+        return ""
+    for key in ("reasoning_content", "reasoning"):
+        value = delta.get(key) if isinstance(delta, dict) else getattr(delta, key, None)
+        if isinstance(value, str) and value:
+            return value
+    return ""
 
 
 # ---------------------------------------------------------------------------

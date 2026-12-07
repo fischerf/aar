@@ -283,7 +283,7 @@ class GenericProvider(Provider):
         stream_model: str = self.config.model
         emitted_tools = False
 
-        from agent.providers._thinking import StreamThinkingRouter
+        from agent.providers._thinking import StreamThinkingRouter, stream_reasoning_delta
 
         router = StreamThinkingRouter() if self.supports_reasoning else None
 
@@ -351,6 +351,8 @@ class GenericProvider(Provider):
                     reasoning_piece: str = ""
                     if text_piece and router:
                         text_piece, reasoning_piece = router.feed(text_piece)
+                    if router:
+                        reasoning_piece += stream_reasoning_delta(delta)
                     if text_piece or reasoning_piece:
                         yield StreamDelta(text=text_piece, reasoning_delta=reasoning_piece)
 

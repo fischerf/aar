@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Streamed reasoning from OpenAI-compatible servers is no longer dropped** —
+  the `openai` and `generic` providers now read reasoning sent in a separate
+  `delta.reasoning_content` (llama.cpp, vLLM, DeepSeek, custom engines) or
+  `delta.reasoning` (OpenRouter) field while streaming, not only `<think>` tags
+  in the content. Requires `extra.supports_reasoning: true`, as before for
+  non-streamed responses.
+
 ---
 
 ## [0.5.1] - 2026-12-05
