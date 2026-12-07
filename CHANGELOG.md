@@ -10,9 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Reasoning goes back to OpenAI-compatible servers with the history** — when
-  an `openai` / `generic` profile sets `extra.supports_reasoning: true`, each
-  assistant message now carries its reasoning as `reasoning_content`
+- **Reasoning goes back to OpenAI-compatible servers with the history** — with
+  the `openai` / `generic` providers, each assistant message now carries its reasoning as `reasoning_content`
   (`Provider.sends_reasoning`, `Session.to_messages(include_reasoning=...)`).
   Qwen-style chat templates re-render the reasoning of the current turn, so
   without it the prompt no longer matched the server's KV cache and every
@@ -21,6 +20,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `"turn"` (only since the last user message, as the Qwen3 templates render
   it; saves context on servers that keep every turn's reasoning) or `"none"`
   ([Reasoning in the history](docs/providers.md#reasoning-in-the-history)).
+- **Reasoning from OpenAI-compatible servers works without a profile** — the
+  `openai` and `generic` providers read the `reasoning_content` / `reasoning`
+  fields and send them back unless `extra.supports_reasoning` is `false`
+  (the `openai` provider not to OpenAI's own API unless set to `true`). Aar
+  Desktop's bundled aar and editors started with only `--provider` /
+  `--base-url` now keep the model's reasoning. `<think>` tags in the text are
+  still only split out with `supports_reasoning: true`
+  ([Reasoning in the history](docs/providers.md#reasoning-in-the-history)).
+- **`aar acp` without a config file uses agent defaults** — streaming on, and
+  with a known context window `summarize` compaction plus, for self-hosted
+  servers, `max_tokens` of a quarter of the window (at most 32768) instead of
+  4096 ([Without a config file](docs/acp.md#without-a-config-file)).
+- **OpenAI-compatible local servers need no API key** — with a `base_url`
+  other than OpenAI's and no key (neither `api_key` nor `OPENAI_API_KEY`),
+  the `openai` provider sends a placeholder instead of failing with "Missing
+  credentials" ([OpenAI](docs/providers.md#openai)).
 
 - **A full context window no longer ends the run** — when the provider rejects
   the prompt as too long (`maximum context length`, `prompt is too long`,
@@ -52,8 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `openai` and `generic` providers now read reasoning sent in a separate
   `delta.reasoning_content` (llama.cpp, vLLM, DeepSeek, custom engines) or
   `delta.reasoning` (OpenRouter) field while streaming, not only `<think>` tags
-  in the content. Requires `extra.supports_reasoning: true`, as before for
-  non-streamed responses, which now read the `reasoning` field too.
+  in the content. Non-streamed responses now read the `reasoning` field too.
 
 ---
 

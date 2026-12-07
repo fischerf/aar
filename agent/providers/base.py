@@ -85,6 +85,17 @@ def configured_reasoning_levels(config: ProviderConfig) -> ReasoningLevels | Non
     return ReasoningLevels(levels=[str(v) for v in raw if str(v)])
 
 
+def reasoning_fields_enabled(config: ProviderConfig) -> bool:
+    """Whether an OpenAI-compatible adapter reads ``reasoning_content`` / ``reasoning``.
+
+    These response fields are unambiguous — servers that do not reason never
+    send them — so they are read unless the profile sets
+    ``extra.supports_reasoning: false``. Splitting ``<think>`` tags out of the
+    text stays opt-in (``supports_reasoning: true``): plain text could contain them.
+    """
+    return config.extra.get("supports_reasoning") is not False
+
+
 #: Values of ``extra.reasoning_history``: which earlier reasoning goes back to
 #: the model (see :attr:`Provider.reasoning_history`).
 REASONING_HISTORY_MODES: tuple[str, ...] = ("all", "turn", "none")

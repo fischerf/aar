@@ -16,7 +16,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from agent.core.agent import Agent
-from agent.core.config import AgentConfig, ProviderConfig, load_config
+from agent.core.config import AgentConfig, ProviderConfig, apply_standalone_defaults, load_config
 from agent.core.events import (
     AssistantMessage,
     AudioBlock,
@@ -1361,6 +1361,9 @@ def acp(
         log_file=log_file,
         context_window=context_window,
     )
+    if not config_file and not _USER_CONFIG.is_file():
+        # Started by Aar Desktop or an editor on a machine without a config.
+        apply_standalone_defaults(config)
     _apply_logging(config)
 
     if http:

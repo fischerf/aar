@@ -186,15 +186,24 @@ config = AgentConfig(provider=ProviderConfig(
 ))
 ```
 
-Compatible with any OpenAI-compatible API (Azure, Together, etc.) via `base_url`.
+Compatible with any OpenAI-compatible API (Azure, Together, etc.) via `base_url`. Local servers
+(llama.cpp, vLLM, own engines) need no key: with a `base_url` other than OpenAI's and neither
+`api_key` nor `OPENAI_API_KEY` set, aar sends a placeholder.
 
 ### Reasoning in the history
 
-With `extra.supports_reasoning: true`, the `openai` and `generic` adapters read the reasoning of
-local servers and reasoning APIs (llama.cpp, vLLM, DeepSeek, custom engines), and send it back
-with the history: each assistant message carries its reasoning as `reasoning_content`. Servers
-whose chat template renders that reasoning then see the same prompt they cached, so each agent
-step only processes the new part instead of the whole context again.
+The `openai` and `generic` adapters read the reasoning that local servers and reasoning APIs
+(llama.cpp, vLLM, DeepSeek, custom engines) send in a separate `reasoning_content` or `reasoning`
+field, and send it back with the history: each assistant message carries its reasoning as
+`reasoning_content`. Servers whose chat template renders that reasoning then see the same prompt
+they cached, so each agent step only processes the new part instead of the whole context again.
+
+This needs no profile setting: servers that do not reason never send these fields, so nothing
+goes back to them. The `openai` adapter sends the field back to any `base_url` except OpenAI's
+own API (which rejects unknown message keys); set `extra.supports_reasoning: true` to send it
+there too. `extra.supports_reasoning: false` turns reading and sending off. Splitting
+`<think>…</think>` tags out of the answer text stays opt-in with `supports_reasoning: true`,
+because plain text could contain them.
 
 Which reasoning goes back is set per profile with `extra.reasoning_history`:
 
