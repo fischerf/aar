@@ -111,7 +111,8 @@ def extract_reasoning_content(message: Any) -> list:
 
     Checks for (in order):
     * ``message.reasoning_details`` — OpenRouter normalized array
-    * ``message.reasoning_content`` — Some OpenAI-compat providers (str field)
+    * ``message.reasoning_content`` — llama.cpp, DeepSeek, custom engines (str field)
+    * ``message.reasoning`` — OpenRouter, newer vLLM (str field)
     * Dict equivalents of the above
 
     Returns a list of :class:`~agent.core.events.ReasoningBlock` (empty if none found).
@@ -128,13 +129,19 @@ def extract_reasoning_content(message: Any) -> list:
         if parts:
             return [ReasoningBlock(content="\n".join(parts))]
 
-    if hasattr(message, "reasoning_content") and message.reasoning_content:
-        return [ReasoningBlock(content=message.reasoning_content.strip())]
+    # ``reasoning_content`` (llama.cpp, DeepSeek, custom engines) or ``reasoning``
+    # (OpenRouter, newer vLLM) — the same two fields stream_reasoning_delta() reads.
+    for key in ("reasoning_content", "reasoning"):
+        value = getattr(message, key, None)
+        if isinstance(value, str) and value.strip():
+            return [ReasoningBlock(content=value.strip())]
 
     # Dict-style (raw JSON response)
     if isinstance(message, dict):
-        if rc := message.get("reasoning_content", ""):
-            return [ReasoningBlock(content=rc.strip())]
+        for key in ("reasoning_content", "reasoning"):
+            value = message.get(key)
+            if isinstance(value, str) and value.strip():
+                return [ReasoningBlock(content=value.strip())]
         if rd := message.get("reasoning_details"):
             parts = []
             for item in rd:

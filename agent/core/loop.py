@@ -13,6 +13,7 @@ import asyncio
 import logging
 import time
 
+from agent.core.compaction.compaction import estimate_overhead_tokens, estimate_session_context
 from agent.core.config import AgentConfig
 from agent.core.events import (
     AssistantMessage,
@@ -24,19 +25,26 @@ from agent.core.events import (
 )
 from agent.core.guardrails import LoopGuardrails
 from agent.core.loop_helpers import (
+    MAX_OVERFLOW_RECOVERIES,
     append_internal_user_message,
     apply_usage_and_budget,
+    compact_for_overflow,
     detect_truncated_tool_call,
     emit,
     emit_provider_observation,
     format_refusal,
     parse_stop,
+    reasoning_for_history,
+    retry_cut_off_response,
 )
-from agent.core.provider_runner import ProviderRequestFailed, provider_request
+from agent.core.provider_runner import (
+    ContextOverflowFailed,
+    ProviderRequestFailed,
+    provider_request,
+)
 from agent.core.session import (
     Session,
     compact_to_token_budget,
-    estimate_token_count,
     prune_tool_result_images,
     strip_tool_result_images,
     trim_to_token_budget,
@@ -78,6 +86,8 @@ async def run_loop(
     start_time = time.monotonic()
     done = False
     guardrails = LoopGuardrails(config.guardrails)
+    # Compact-and-retry rounds since the last response that fit the window.
+    overflow_recoveries = 0
 
     log = logger.getChild("loop")
     log_extra = {"session_id": session.session_id, "trace_id": session.trace_id}
@@ -108,8 +118,10 @@ async def run_loop(
                 return session
 
             session.increment_step()
-            # `is True`: duck-typed / mocked providers without the property stay off
-            include_reasoning = getattr(provider, "sends_reasoning", False) is True
+            include_reasoning = reasoning_for_history(provider)
+            overhead = estimate_overhead_tokens(
+                config.system_prompt, tool_executor.registry.to_provider_schemas()
+            )
             messages = session.to_messages(include_reasoning=include_reasoning)
             _ctx_window = config.effective_context_window()
             _msgs_before = len(messages)
@@ -124,6 +136,8 @@ async def run_loop(
                             _ctx_window,
                             config.compaction,
                             emit=lambda e: emit(session, on_event, e),
+                            include_reasoning=include_reasoning,
+                            overhead_tokens=overhead,
                         )
                         if result:
                             messages = session.to_messages(include_reasoning=include_reasoning)
@@ -159,7 +173,12 @@ async def run_loop(
             # Fired unconditionally when a context window is configured so the bar
             # updates every turn, not only when messages are dropped.
             if _ctx_window > 0:
-                _ctx_tokens = estimate_token_count(messages)
+                _ctx_tokens = estimate_session_context(
+                    session,
+                    include_reasoning=include_reasoning,
+                    overhead_tokens=overhead,
+                    messages=messages,
+                )
                 emit(
                     session,
                     on_event,
@@ -189,11 +208,58 @@ async def run_loop(
                     use_streaming=config.streaming and provider.supports_streaming,
                     log=log,
                     log_extra=log_extra,
+                    overflow_signal=config.compaction.enabled
+                    and overflow_recoveries < MAX_OVERFLOW_RECOVERIES,
                 )
+            except ContextOverflowFailed as overflow:
+                # The request did not fit the window: compact and send it again.
+                if await compact_for_overflow(
+                    session,
+                    provider,
+                    config,
+                    on_event,
+                    include_reasoning=include_reasoning,
+                    overhead_tokens=overhead,
+                    log=log,
+                    log_extra=log_extra,
+                ):
+                    overflow_recoveries += 1
+                    continue
+                session.state = AgentState.ERROR
+                emit(session, on_event, ErrorEvent(message=overflow.message, recoverable=False))
+                if extension_manager is not None:
+                    await extension_manager.fire_event("session_end", SessionEvent(action="ended"))
+                return session
             except ProviderRequestFailed:
                 if extension_manager is not None:
                     await extension_manager.fire_event("session_end", SessionEvent(action="ended"))
                 return session
+
+            action = "accept"
+            if config.compaction.enabled and overflow_recoveries < MAX_OVERFLOW_RECOVERIES:
+                action, response = await retry_cut_off_response(
+                    session,
+                    provider,
+                    response,
+                    provider_ms,
+                    config,
+                    on_event,
+                    include_reasoning=include_reasoning,
+                    overhead_tokens=overhead,
+                    log=log,
+                    log_extra=log_extra,
+                )
+                if action == "stop":
+                    if extension_manager is not None:
+                        await extension_manager.fire_event(
+                            "session_end", SessionEvent(action="ended")
+                        )
+                    return session
+                if action == "retry":
+                    overflow_recoveries += 1
+                    continue
+            if action == "accept":
+                overflow_recoveries = 0
 
             emit_provider_observation(session, on_event, response, provider_ms)
             if apply_usage_and_budget(session, on_event, response, config):

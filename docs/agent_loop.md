@@ -39,6 +39,8 @@ User message
 │  │  • streaming or complete()                                │  │
 │  │  • exponential back-off with jitter on recoverable errors │  │
 │  │  • max_retries attempts before ERROR state                │  │
+│  │  • "prompt too long", or a response cut off at the        │  │
+│  │    window → compact and run the step again (see below)    │  │
 │  └───────────────────────────────────────────────────────────┘  │
 │                           │                                     │
 │                           ▼                                     │
@@ -70,6 +72,28 @@ User message
                            ▼
                    COMPLETED / ERROR
 ```
+
+### Context overflow
+
+With `compaction.enabled`, two situations make the loop compact the session
+(`compact_session(overflow=True)`) and send the step again instead of stopping:
+
+- The provider rejects the request as too long for its window. Errors such as
+  `maximum context length`, `prompt is too long`, `exceeds the available context
+  size` or `Prompt length exceeds engine max_ctx` become `ContextOverflow`
+  (`agent/providers/errors.py`); `provider_request(overflow_signal=True)` raises
+  `ContextOverflowFailed` instead of emitting an error.
+- A response stopped at the window: input plus output reach the
+  `context_window` (within 1/64 of it) and the response has tool calls, no
+  text, or `stop_reason="max_tokens"`. Some servers end generation there
+  without an error and return a tool call without its arguments. The response is
+  dropped — its usage still counts, its tool calls never run — and a recoverable
+  `ErrorEvent` notes it. A finished text answer near the limit is kept.
+
+The overflow compaction may cut inside the latest turn, between two tool steps.
+At most `MAX_OVERFLOW_RECOVERIES` (2) such rounds run in a row; another overflow
+ends the run with the provider's error, as it does without compaction. Details
+of the estimate and the cut: [Context compaction](configuration.md#context-compaction).
 
 ---
 

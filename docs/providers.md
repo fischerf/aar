@@ -188,6 +188,42 @@ config = AgentConfig(provider=ProviderConfig(
 
 Compatible with any OpenAI-compatible API (Azure, Together, etc.) via `base_url`.
 
+### Reasoning in the history
+
+With `extra.supports_reasoning: true`, the `openai` and `generic` adapters read the reasoning of
+local servers and reasoning APIs (llama.cpp, vLLM, DeepSeek, custom engines), and send it back
+with the history: each assistant message carries its reasoning as `reasoning_content`. Servers
+whose chat template renders that reasoning then see the same prompt they cached, so each agent
+step only processes the new part instead of the whole context again.
+
+Which reasoning goes back is set per profile with `extra.reasoning_history`:
+
+| Value | Sends | Use for |
+|-------|-------|---------|
+| `"all"` (default) | the reasoning of every response | DeepSeek's API with tools (it returns HTTP 400 without it); models trained on historical reasoning (Qwen3.6 `preserve_thinking`) |
+| `"turn"` | only the responses after the last user message | servers whose template keeps all reasoning when the model was not trained for it; saves context |
+| `"none"` | nothing | servers that reject the field |
+
+`"turn"` matches the official Qwen3 / Qwen3.5 chat templates, which drop the reasoning of earlier
+turns themselves; internal messages aar adds (recovery nudges, the compaction summary) count as
+user messages there too. On those servers `"all"` and `"turn"` give the same prompt. Whether a
+server renders the reasoning at all is up to its chat template (llama.cpp passes it to the
+template if the template supports it).
+
+Match the server: when it keeps every turn's reasoning (Qwen4 and Qwen3.6 with
+`preserve_thinking`), keep `"all"`. `"turn"` then saves context, but the prompt no longer extends
+the previous one after each user message, so the server processes the whole prompt again — and
+the model loses reasoning it was trained to see.
+
+```json
+"qwen-local": {
+  "name": "openai",
+  "model": "qwen4-35b-a3b",
+  "base_url": "http://127.0.0.1:8085/v1",
+  "extra": { "supports_reasoning": true, "reasoning_history": "all" }
+}
+```
+
 ## Ollama
 
 ```python

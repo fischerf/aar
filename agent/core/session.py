@@ -132,19 +132,31 @@ def events_to_messages(
     declare :attr:`~agent.providers.base.Provider.sends_reasoning` ask for it:
     local servers (Qwen-style chat templates) re-render the reasoning of the
     current turn, and only an identical history lets them reuse their KV cache.
+    ``True`` or ``"all"`` attaches the reasoning of every response; ``"turn"``
+    only that of the responses after the last user message (internal nudges
+    and the compaction summary count too), which is what the Qwen3 chat
+    templates render (see :attr:`~agent.providers.base.Provider.reasoning_history`).
     """
     messages: list[dict[str, Any]] = []
     pending_tool_calls: list[ToolCall] = []
     pending_tool_results: list[ToolResult] = []
     pending_reasoning: list[str] = []
+    # Reasoning is attached to responses from this event index on.
+    reasoning_from = 0 if include_reasoning else len(events) + 1
+    if include_reasoning == "turn":
+        reasoning_from = next(
+            (i for i in range(len(events) - 1, -1, -1) if isinstance(events[i], UserMessage)),
+            0,
+        )
+    index = 0
 
     def _with_reasoning(msg: dict[str, Any]) -> dict[str, Any]:
-        if include_reasoning and pending_reasoning:
+        if pending_reasoning and index >= reasoning_from:
             msg["reasoning_content"] = "\n".join(pending_reasoning)
         pending_reasoning.clear()
         return msg
 
-    for event in events:
+    for index, event in enumerate(events):
         if isinstance(event, ReasoningBlock):
             if event.content:
                 pending_reasoning.append(event.content)

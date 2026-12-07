@@ -1221,7 +1221,7 @@ class TestOpenAIStreamReasoningField:
     (llama.cpp, vLLM, OpenRouter, custom engines) must surface as
     ``reasoning_delta`` instead of being dropped."""
 
-    def _make_provider(self, supports_reasoning=True):
+    def _make_provider(self, supports_reasoning=True, **extra):
         from agent.providers.openai import OpenAIProvider
 
         with patch("openai.AsyncOpenAI"):
@@ -1230,7 +1230,7 @@ class TestOpenAIStreamReasoningField:
                     name="openai",
                     model="qwen",
                     api_key="k",
-                    extra={"supports_reasoning": supports_reasoning},
+                    extra={"supports_reasoning": supports_reasoning, **extra},
                 )
             )
 
@@ -1276,6 +1276,30 @@ class TestOpenAIStreamReasoningField:
     def test_sends_reasoning_follows_supports_reasoning(self):
         assert self._make_provider(supports_reasoning=True).sends_reasoning is True
         assert self._make_provider(supports_reasoning=False).sends_reasoning is False
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (None, "all"),
+            ("all", "all"),
+            ("turn", "turn"),
+            ("TURN", "turn"),
+            ("none", "none"),
+            (False, "none"),
+            (True, "all"),
+            ("bogus", "all"),
+        ],
+    )
+    def test_reasoning_history_setting(self, value, expected):
+        extra = {} if value is None else {"reasoning_history": value}
+        provider = self._make_provider(**extra)
+        assert provider.reasoning_history == expected
+        assert provider.sends_reasoning is (expected != "none")
+
+    def test_reasoning_history_never_forwarded(self):
+        from agent.providers.base import FRAMEWORK_EXTRA_KEYS
+
+        assert "reasoning_history" in FRAMEWORK_EXTRA_KEYS
 
     @pytest.mark.parametrize("module", ["openai", "generic"])
     def test_reasoning_content_forwarded_on_assistant_messages(self, module):
@@ -1577,6 +1601,20 @@ class TestExtractReasoningContent:
         blocks = extract_reasoning_content({"reasoning_content": "dict thought"})
         assert len(blocks) == 1
         assert "dict thought" in blocks[0].content
+
+    def test_reasoning_field_like_streaming(self):
+        """Non-streamed responses read the same two fields as stream_reasoning_delta()."""
+        from types import SimpleNamespace
+
+        from agent.providers._thinking import extract_reasoning_content
+
+        assert extract_reasoning_content({"reasoning": " vllm thought "})[0].content == (
+            "vllm thought"
+        )
+        msg = SimpleNamespace(reasoning_details=None, reasoning="router thought")
+        assert extract_reasoning_content(msg)[0].content == "router thought"
+        both = SimpleNamespace(reasoning_content="first", reasoning="second")
+        assert extract_reasoning_content(both)[0].content == "first"
 
     def test_empty_message(self):
         from agent.providers._thinking import extract_reasoning_content

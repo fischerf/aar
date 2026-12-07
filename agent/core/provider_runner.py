@@ -37,6 +37,7 @@ from agent.providers.errors import (
     RateLimited,
     Transient,
     classify_provider_exception,
+    is_context_overflow,
 )
 
 
@@ -46,6 +47,19 @@ class ProviderRequestFailed(RuntimeError):
     The core loop catches this to return the updated session instead of
     letting the exception bubble up.
     """
+
+
+class ContextOverflowFailed(ProviderRequestFailed):
+    """The provider rejected the request as too long for its context window.
+
+    Raised instead of emitting an error when the caller asked for it
+    (``overflow_signal=True``), so the loop can compact and retry; *message*
+    is the user-facing error to emit if that is not possible.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 def _is_rate_limit(exc: BaseException) -> bool:
@@ -73,8 +87,13 @@ async def provider_request(
     use_streaming: bool,
     log,
     log_extra: dict[str, str],
+    overflow_signal: bool = False,
 ) -> tuple[ProviderResponse, float]:
-    """Run a provider request with retry logic and return response plus duration."""
+    """Run a provider request with retry logic and return response plus duration.
+
+    With *overflow_signal*, a "prompt too long" error raises
+    :class:`ContextOverflowFailed` without emitting anything.
+    """
     t_provider = time.monotonic()
     response: ProviderResponse | None = None
     general_attempt = 0
@@ -93,6 +112,15 @@ async def provider_request(
             break
         except Exception as e:
             friendly, recoverable = _provider_error_message(e)
+
+            if overflow_signal and is_context_overflow(e):
+                log.warning(
+                    "Context overflow at step %d: %s",
+                    session.step_count,
+                    friendly,
+                    extra=log_extra,
+                )
+                raise ContextOverflowFailed(friendly) from e
 
             if _is_rate_limit(e):
                 rate_limit_attempt += 1

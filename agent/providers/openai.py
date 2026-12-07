@@ -58,10 +58,11 @@ class OpenAIProvider(Provider):
     @property
     def sends_reasoning(self) -> bool:
         # OpenAI-compat servers with visible reasoning (llama.cpp, vLLM, custom
-        # engines) take it back as `reasoning_content`; their chat template keeps
-        # it for the current turn, so the prompt matches their KV cache. Plain
-        # OpenAI models never set supports_reasoning, so nothing extra is sent.
-        return self.supports_reasoning
+        # engines) take it back as `reasoning_content`, so the prompt matches
+        # their KV cache; `extra.reasoning_history` picks which of it (all /
+        # current turn / none). Plain OpenAI models never set
+        # supports_reasoning, so nothing extra is sent.
+        return self.supports_reasoning and self.reasoning_history != "none"
 
     @property
     def supports_reasoning_effort(self) -> bool:

@@ -259,6 +259,59 @@
         "keep_alive": "10m",
         "read_timeout": null
       }
+    },
+    "qwen4": {
+      "name": "ollama",
+      "model": "qwen4-35b-a3b:ud-iq4_xs",
+      "api_key": "",
+      "base_url": "http://localhost:11434",
+      "max_tokens": 32768,
+      "temperature": 1.0,
+      "context_window": 131072,
+      "token_budget": 0,
+      "cost_limit": 0.0,
+      "response_format": "",
+      "json_schema": {},
+      "extra": {
+        "num_ctx": 131072,
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "reasoning_effort": "medium",
+        "supports_reasoning": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "keep_alive": -1,
+        "read_timeout": null
+      }
+    },
+    "qwen4-engine": {
+      "name": "openai",
+      "model": "qwen4-35b-a3b",
+      "api_key": "local",
+      "base_url": "http://127.0.0.1:8085/v1",
+      "max_tokens": 32768,
+      "temperature": 1.0,
+      "context_window": 65536,
+      "token_budget": 0,
+      "cost_limit": 0.0,
+      "response_format": "",
+      "json_schema": {},
+      "extra": {
+        "top_p": 0.95,
+        "presence_penalty": 0.0,
+        "reasoning_effort": "high",
+        "extra_body": {
+          "top_k": 20,
+          "min_p": 0.0
+        },
+        "supports_reasoning": true,
+        "reasoning_history": "all",
+        "supports_tools": true,
+        "supports_vision": false,
+        "read_timeout": null
+      }
     }
   },
   "tools": {

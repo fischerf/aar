@@ -1551,3 +1551,32 @@ async def test_reasoning_sent_back_only_when_provider_asks(sends, tool_registry,
         assert assistant[0]["reasoning_content"] == "call echo first"
     else:
         assert "reasoning_content" not in assistant[0]
+
+
+class _TurnReasoningProvider(_ReasoningEchoProvider):
+    """Declares ``reasoning_history = "turn"``."""
+
+    @property
+    def reasoning_history(self) -> str:
+        return "turn"
+
+
+@pytest.mark.asyncio
+async def test_turn_reasoning_history_drops_earlier_turns(tool_registry, default_config):
+    provider = _TurnReasoningProvider()
+    provider.enqueue(_tool_step_with_reasoning("first turn plan"))
+    provider.enqueue_text("done")
+    provider.enqueue(_tool_step_with_reasoning("second turn plan"))
+    provider.enqueue_text("done again")
+    executor = ToolExecutor(tool_registry, ToolConfig(), SafetyConfig())
+
+    session = Session()
+    session.add_user_message("go")
+    await run_loop(session, provider, executor, default_config)
+    session.add_user_message("again")
+    await run_loop(session, provider, executor, default_config)
+
+    # Fourth request: second turn, after its tool step.
+    last_call = provider.call_history[3]["messages"]
+    reasoning = [m.get("reasoning_content") for m in last_call if m["role"] == "assistant"]
+    assert reasoning == [None, None, "second turn plan"]

@@ -167,7 +167,7 @@ class GenericProvider(Provider):
     def sends_reasoning(self) -> bool:
         # Same rule as the openai adapter: endpoints with visible reasoning get
         # it back as `reasoning_content` so their prompt matches their KV cache.
-        return self.supports_reasoning
+        return self.supports_reasoning and self.reasoning_history != "none"
 
     @property
     def supports_vision(self) -> bool:

@@ -67,6 +67,58 @@ class InvalidRequest(ProviderError):
     retryable = False
 
 
+class ContextOverflow(InvalidRequest):
+    """The request does not fit the model's context window.
+
+    Retrying the same request won't help; the loop compacts the session and
+    sends it again (see ``agent.core.loop``).
+    """
+
+
+# Lower-case message fragments of "prompt too long" errors: OpenAI / vLLM
+# ("maximum context length is"), Anthropic ("prompt is too long"), llama.cpp
+# ("exceeds the available context size"), Gemini ("input token count ...
+# exceeds the maximum number of tokens"), LM Studio ("context overflow"),
+# custom engines ("Prompt length exceeds engine max_ctx").
+_CONTEXT_OVERFLOW_FRAGMENTS: tuple[str, ...] = (
+    "maximum context length",
+    "context_length_exceeded",
+    "context length exceeded",
+    "exceeds the context window",
+    "exceeds the available context",
+    "exceed context",
+    "context size",
+    "context overflow",
+    "context window exceeded",
+    "prompt is too long",
+    "prompt too long",
+    "prompt length exceeds",
+    "input is too long",
+    "exceeds the maximum number of tokens",
+    "max_ctx",
+    "n_ctx",
+)
+
+
+def is_context_overflow(exc: BaseException) -> bool:
+    """True when *exc* (or an exception it was raised from) says the prompt is too long."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ContextOverflow):
+            return True
+        if isinstance(current, RateLimited) or any(
+            n in type(current).__name__ for n in _RATE_LIMIT_NAMES
+        ):
+            return False
+        message = str(current).lower()
+        if any(fragment in message for fragment in _CONTEXT_OVERFLOW_FRAGMENTS):
+            return True
+        current = current.__cause__
+    return False
+
+
 # SDK exception class-name substrings, grouped by typed error. The first
 # matching family wins. Centralised here so every adapter — and any
 # future one — relies on the same translation table instead of growing
@@ -120,6 +172,8 @@ def classify_provider_exception(exc: BaseException) -> ProviderError | None:
         return RateLimited(msg)
     if any(n in type_name for n in _AUTH_NAMES):
         return AuthFailure(msg)
+    if is_context_overflow(exc):
+        return ContextOverflow(msg)
     if any(n in type_name for n in _INVALID_NAMES):
         return InvalidRequest(msg)
     if any(n in type_name for n in _TRANSIENT_NAMES):

@@ -202,6 +202,42 @@ class TestReasoningInHistory:
         assert msgs[1]["reasoning_content"] == "greeting"
         assert "reasoning_content" not in msgs[3]
 
+    def _two_turns(self) -> Session:
+        s = self._session()  # turn 1: reasoning on both responses
+        s.add_user_message("Now edit it")
+        s.append(ReasoningBlock(content="Edit the print."))
+        s.add_tool_call(tool_name="edit_file", tool_call_id="tc_2", arguments={"path": "test.py"})
+        s.add_assistant_message("", stop_reason=StopReason.TOOL_USE)
+        s.add_tool_result(tool_call_id="tc_2", tool_name="edit_file", output="Edited")
+        return s
+
+    def test_all_keeps_reasoning_of_earlier_turns(self):
+        for value in (True, "all"):
+            msgs = self._two_turns().to_messages(include_reasoning=value)
+            reasoning = [m.get("reasoning_content") for m in msgs if m["role"] == "assistant"]
+            assert reasoning == ["I should read the file.", "It prints hi.", "Edit the print."]
+
+    def test_turn_keeps_only_reasoning_after_last_user_message(self):
+        msgs = self._two_turns().to_messages(include_reasoning="turn")
+        reasoning = [m.get("reasoning_content") for m in msgs if m["role"] == "assistant"]
+        assert reasoning == [None, None, "Edit the print."]
+
+    def test_turn_boundary_includes_internal_user_messages(self):
+        # An internal nudge is a user message for the chat template too.
+        s = self._two_turns()
+        s.add_user_message("You stopped in the middle of your task.")
+        s.append(ReasoningBlock(content="Continue."))
+        s.add_assistant_message("ok")
+        msgs = s.to_messages(include_reasoning="turn")
+        reasoning = [m.get("reasoning_content") for m in msgs if m["role"] == "assistant"]
+        assert reasoning == [None, None, None, "Continue."]
+
+    def test_turn_without_user_message_keeps_everything(self):
+        s = Session()
+        s.append(ReasoningBlock(content="plan"))
+        s.add_assistant_message("hello")
+        assert s.to_messages(include_reasoning="turn")[0]["reasoning_content"] == "plan"
+
 
 # ---------------------------------------------------------------------------
 # Multimodal messages (text + images)
