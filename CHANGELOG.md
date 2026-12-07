@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.5.2] - 2026-12-07
+
 ### Changed
 - **Reasoning goes back to OpenAI-compatible servers with the history** — with
   the `openai` / `generic` providers, each assistant message now carries its reasoning as `reasoning_content`
@@ -36,7 +40,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other than OpenAI's and no key (neither `api_key` nor `OPENAI_API_KEY`),
   the `openai` provider sends a placeholder instead of failing with "Missing
   credentials" ([OpenAI](docs/providers.md#openai)).
-
 - **A full context window no longer ends the run** — when the provider rejects
   the prompt as too long (`maximum context length`, `prompt is too long`,
   `Prompt length exceeds engine max_ctx`, …) or a response stops at the window
