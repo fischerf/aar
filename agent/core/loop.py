@@ -108,7 +108,9 @@ async def run_loop(
                 return session
 
             session.increment_step()
-            messages = session.to_messages()
+            # `is True`: duck-typed / mocked providers without the property stay off
+            include_reasoning = getattr(provider, "sends_reasoning", False) is True
+            messages = session.to_messages(include_reasoning=include_reasoning)
             _ctx_window = config.effective_context_window()
             _msgs_before = len(messages)
             if _ctx_window > 0 and config.context_strategy == "summarize":
@@ -124,7 +126,7 @@ async def run_loop(
                             emit=lambda e: emit(session, on_event, e),
                         )
                         if result:
-                            messages = session.to_messages()
+                            messages = session.to_messages(include_reasoning=include_reasoning)
                             log.info(
                                 "Compacted context: %d tokens before, %d events removed",
                                 result.tokens_before,

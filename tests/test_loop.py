@@ -1508,3 +1508,46 @@ class TestBlockedToolCallMessageOrder:
         assert len(results) == 1
         assert results[0].is_error is True
         assert "Blocked by extension" in results[0].output
+
+
+# ---------------------------------------------------------------------------
+# Reasoning goes back with the history when the provider asks for it
+# ---------------------------------------------------------------------------
+
+
+class _ReasoningEchoProvider(MockProvider):
+    """MockProvider that declares ``sends_reasoning``."""
+
+    @property
+    def sends_reasoning(self) -> bool:
+        return True
+
+
+def _tool_step_with_reasoning(reasoning: str) -> ProviderResponse:
+    return ProviderResponse(
+        content="",
+        tool_calls=[ToolCall(tool_name="echo", tool_call_id="tc_r1", arguments={"message": "x"})],
+        stop_reason="tool_use",
+        reasoning=[ReasoningBlock(content=reasoning)],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sends", [True, False])
+async def test_reasoning_sent_back_only_when_provider_asks(sends, tool_registry, default_config):
+    provider = _ReasoningEchoProvider() if sends else MockProvider()
+    provider.enqueue(_tool_step_with_reasoning("call echo first"))
+    provider.enqueue_text("done")
+    session = Session()
+    session.add_user_message("go")
+
+    executor = ToolExecutor(tool_registry, ToolConfig(), SafetyConfig())
+    await run_loop(session, provider, executor, default_config)
+
+    second_call = provider.call_history[1]["messages"]
+    assistant = [m for m in second_call if m["role"] == "assistant"]
+    assert len(assistant) == 1
+    if sends:
+        assert assistant[0]["reasoning_content"] == "call echo first"
+    else:
+        assert "reasoning_content" not in assistant[0]

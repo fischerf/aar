@@ -1273,6 +1273,40 @@ class TestOpenAIStreamReasoningField:
         assert "".join(d.reasoning_delta for d in deltas) == "hmm"
         assert "".join(d.text for d in deltas) == "ok"
 
+    def test_sends_reasoning_follows_supports_reasoning(self):
+        assert self._make_provider(supports_reasoning=True).sends_reasoning is True
+        assert self._make_provider(supports_reasoning=False).sends_reasoning is False
+
+    @pytest.mark.parametrize("module", ["openai", "generic"])
+    def test_reasoning_content_forwarded_on_assistant_messages(self, module):
+        import importlib
+
+        build = importlib.import_module(f"agent.providers.{module}")._build_messages
+        messages = [
+            {"role": "user", "content": "q", "reasoning_content": "never for users"},
+            {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "t1", "name": "f", "input": {}}],
+                "reasoning_content": "plan",
+            },
+            {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "r"}],
+            },
+            {"role": "assistant", "content": "done", "reasoning_content": "final thought"},
+            {"role": "assistant", "content": "no reasoning"},
+        ]
+        api = build(messages, "")
+        assert "reasoning_content" not in api[0]
+        assert api[1]["reasoning_content"] == "plan" and api[1]["tool_calls"]
+        assert api[2]["role"] == "tool"
+        assert api[3] == {
+            "role": "assistant",
+            "content": "done",
+            "reasoning_content": "final thought",
+        }
+        assert "reasoning_content" not in api[4]
+
     @pytest.mark.asyncio
     async def test_reasoning_field_ignored_without_supports_reasoning(self):
         provider = self._make_provider(supports_reasoning=False)

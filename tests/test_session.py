@@ -12,6 +12,7 @@ from agent.core.events import (
     ContentBlock,
     ImageURL,
     ImageURLBlock,
+    ReasoningBlock,
     StopReason,
     TextBlock,
     ToolCall,
@@ -161,6 +162,45 @@ class TestToMessages:
     def test_empty_session_returns_empty(self):
         s = Session()
         assert s.to_messages() == []
+
+
+class TestReasoningInHistory:
+    """include_reasoning attaches each response's reasoning to its assistant message."""
+
+    def _session(self) -> Session:
+        # Loop order per step: ReasoningBlock → ToolCall → AssistantMessage → ToolResult
+        s = Session()
+        s.add_user_message("Read test.py")
+        s.append(ReasoningBlock(content="I should read the file."))
+        s.add_tool_call(tool_name="read_file", tool_call_id="tc_1", arguments={"path": "test.py"})
+        s.add_assistant_message("", stop_reason=StopReason.TOOL_USE)
+        s.add_tool_result(tool_call_id="tc_1", tool_name="read_file", output="print('hi')")
+        s.append(ReasoningBlock(content="It prints hi."))
+        s.add_assistant_message("It prints hi.")
+        return s
+
+    def test_default_excludes_reasoning(self):
+        msgs = self._session().to_messages()
+        assert all("reasoning_content" not in m for m in msgs)
+
+    def test_reasoning_attached_to_its_assistant_message(self):
+        msgs = self._session().to_messages(include_reasoning=True)
+        assert [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant"]
+        assert msgs[1]["reasoning_content"] == "I should read the file."
+        assert msgs[1]["content"][0]["type"] == "tool_use"
+        assert msgs[3]["reasoning_content"] == "It prints hi."
+        assert "reasoning_content" not in msgs[0] and "reasoning_content" not in msgs[2]
+
+    def test_response_without_reasoning_gets_none(self):
+        s = Session()
+        s.add_user_message("hi")
+        s.append(ReasoningBlock(content="greeting"))
+        s.add_assistant_message("hello")
+        s.add_user_message("again")
+        s.add_assistant_message("hello again")
+        msgs = s.to_messages(include_reasoning=True)
+        assert msgs[1]["reasoning_content"] == "greeting"
+        assert "reasoning_content" not in msgs[3]
 
 
 # ---------------------------------------------------------------------------

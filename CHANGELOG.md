@@ -9,7 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Reasoning goes back to OpenAI-compatible servers with the history** — when
+  an `openai` / `generic` profile sets `extra.supports_reasoning: true`, each
+  assistant message now carries its reasoning as `reasoning_content`
+  (`Provider.sends_reasoning`, `Session.to_messages(include_reasoning=...)`).
+  Qwen-style chat templates re-render the reasoning of the current turn, so
+  without it the prompt no longer matched the server's KV cache and every
+  agent step re-read the whole context. Other providers are unchanged.
+
 ### Fixed
+- **Text with square brackets is shown verbatim** — tool results, tool
+  arguments, reasoning and the approval prompt (CLI and both TUIs) no longer
+  treat `[...]` as Rich markup: `s[mid]` was shown as `s`, and an approval
+  prompt could hide parts of the command it asks about.
+- **Streamed reasoning is no longer printed twice** — the CLI and both TUIs
+  skip the reasoning block that follows a stream which already showed it.
 - **Streamed reasoning from OpenAI-compatible servers is no longer dropped** —
   the `openai` and `generic` providers now read reasoning sent in a separate
   `delta.reasoning_content` (llama.cpp, vLLM, DeepSeek, custom engines) or

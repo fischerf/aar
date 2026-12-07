@@ -65,6 +65,7 @@ from agent.core.events import ProviderMeta, StopReason, ToolCall
 from agent.core.multimodal import tool_images_followup_message
 from agent.providers.base import Provider, ProviderResponse, StreamDelta
 from agent.providers.errors import translate_provider_errors
+from agent.providers.openai import _with_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +162,12 @@ class GenericProvider(Provider):
         # Enable for any OpenAI-compat model that emits <think> tags or channel tokens
         # (e.g. Qwen3-direct, OpenRouter thinking models) via extra={"supports_reasoning": true}
         return bool(self.config.extra.get("supports_reasoning", False))
+
+    @property
+    def sends_reasoning(self) -> bool:
+        # Same rule as the openai adapter: endpoints with visible reasoning get
+        # it back as `reasoning_content` so their prompt matches their KV cache.
+        return self.supports_reasoning
 
     @property
     def supports_vision(self) -> bool:
@@ -513,12 +520,12 @@ def _build_messages(
         content = msg["content"]
 
         if isinstance(content, str):
-            api_messages.append({"role": role, "content": content})
+            api_messages.append(_with_reasoning({"role": role, "content": content}, msg))
             continue
 
         if isinstance(content, list):
             if role == "assistant":
-                api_messages.append(_convert_assistant_blocks(content))
+                api_messages.append(_with_reasoning(_convert_assistant_blocks(content), msg))
             elif role == "user":
                 tool_results = [b for b in content if b.get("type") == "tool_result"]
                 if tool_results:

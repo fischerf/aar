@@ -125,6 +125,16 @@ class Provider(ABC):
         return False
 
     @property
+    def sends_reasoning(self) -> bool:
+        """True when earlier reasoning goes back to the model with the history.
+
+        The loop then builds messages with ``include_reasoning=True``: each
+        assistant message carries its reasoning as ``"reasoning_content"``,
+        and the adapter must forward (or drop) that key itself.
+        """
+        return False
+
+    @property
     def supports_reasoning_effort(self) -> bool:
         """True when ``extra.reasoning_effort`` reaches the model (``/effort``)."""
         return False

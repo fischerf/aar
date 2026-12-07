@@ -56,6 +56,14 @@ class OpenAIProvider(Provider):
         return False
 
     @property
+    def sends_reasoning(self) -> bool:
+        # OpenAI-compat servers with visible reasoning (llama.cpp, vLLM, custom
+        # engines) take it back as `reasoning_content`; their chat template keeps
+        # it for the current turn, so the prompt matches their KV cache. Plain
+        # OpenAI models never set supports_reasoning, so nothing extra is sent.
+        return self.supports_reasoning
+
+    @property
     def supports_reasoning_effort(self) -> bool:
         # extra.reasoning_effort is forwarded as the API's reasoning_effort
         # parameter. Its levels differ per model; declare them in
@@ -333,12 +341,12 @@ def _build_messages(messages: list[dict[str, Any]], system: str) -> list[dict[st
         content = msg["content"]
 
         if isinstance(content, str):
-            api_messages.append({"role": role, "content": content})
+            api_messages.append(_with_reasoning({"role": role, "content": content}, msg))
         elif isinstance(content, list):
             # Handle structured content blocks
             if role == "assistant":
                 api_msg = _convert_assistant_blocks(content)
-                api_messages.append(api_msg)
+                api_messages.append(_with_reasoning(api_msg, msg))
             elif role == "user":
                 # Separate tool-result blocks from regular content blocks.
                 tool_results = [b for b in content if b.get("type") == "tool_result"]
@@ -380,6 +388,18 @@ def _build_messages(messages: list[dict[str, Any]], system: str) -> list[dict[st
                         api_messages.append({"role": "user", "content": oai_parts})
 
     return api_messages
+
+
+def _with_reasoning(api_msg: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
+    """Copy ``reasoning_content`` of an assistant message into the wire message.
+
+    The key is only present when the loop built the history with
+    ``include_reasoning`` (see ``Provider.sends_reasoning``).
+    """
+    reasoning = msg.get("reasoning_content")
+    if msg.get("role") == "assistant" and isinstance(reasoning, str) and reasoning:
+        api_msg["reasoning_content"] = reasoning
+    return api_msg
 
 
 def _convert_assistant_blocks(blocks: list[dict[str, Any]]) -> dict[str, Any]:

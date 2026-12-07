@@ -11,6 +11,7 @@ from agent.core.events import (
     AssistantMessage,
     ContentBlock,
     Event,
+    ReasoningBlock,
     TextBlock,
     ToolCall,
     ToolResult,
@@ -87,16 +88,16 @@ class Session(BaseModel):
         self.step_count += 1
         return self.step_count
 
-    def to_messages(self) -> list[dict[str, Any]]:
+    def to_messages(self, include_reasoning: bool = False) -> list[dict[str, Any]]:
         """Convert session events to a provider-friendly message list.
 
         Returns a list of message dicts with role/content structure,
         grouping tool calls and results into the appropriate messages.
         Multimodal user messages emit a content *list* instead of a plain
         string so that every provider adapter receives properly structured
-        image blocks.
+        image blocks.  See :func:`events_to_messages` for *include_reasoning*.
         """
-        return events_to_messages(self.events)
+        return events_to_messages(self.events, include_reasoning=include_reasoning)
 
     def apply_compaction(
         self, cut_event_index: int, summary_content: str, compaction_id: str = ""
@@ -116,19 +117,40 @@ class Session(BaseModel):
         self.events = [summary_event] + self.events[cut_event_index:]
 
 
-def events_to_messages(events: list[Event]) -> list[dict[str, Any]]:
+def events_to_messages(
+    events: list[Event], include_reasoning: bool = False
+) -> list[dict[str, Any]]:
     """Convert a list of events to a provider-friendly message list.
 
     Standalone version of :meth:`Session.to_messages` — accepts an
     arbitrary event list so the compaction module can convert a subset
     of events without constructing a full Session.
+
+    With *include_reasoning*, the reasoning of each model response (its
+    ``ReasoningBlock`` events) is attached to the assistant message it belongs
+    to as a top-level ``"reasoning_content"`` key.  Only providers that
+    declare :attr:`~agent.providers.base.Provider.sends_reasoning` ask for it:
+    local servers (Qwen-style chat templates) re-render the reasoning of the
+    current turn, and only an identical history lets them reuse their KV cache.
     """
     messages: list[dict[str, Any]] = []
     pending_tool_calls: list[ToolCall] = []
     pending_tool_results: list[ToolResult] = []
+    pending_reasoning: list[str] = []
+
+    def _with_reasoning(msg: dict[str, Any]) -> dict[str, Any]:
+        if include_reasoning and pending_reasoning:
+            msg["reasoning_content"] = "\n".join(pending_reasoning)
+        pending_reasoning.clear()
+        return msg
 
     for event in events:
-        if isinstance(event, UserMessage):
+        if isinstance(event, ReasoningBlock):
+            if event.content:
+                pending_reasoning.append(event.content)
+
+        elif isinstance(event, UserMessage):
+            pending_reasoning.clear()
             # Flush any pending tool results first
             if pending_tool_results:
                 messages.append(_tool_results_message(pending_tool_results))
@@ -164,10 +186,10 @@ def events_to_messages(events: list[Event]) -> list[dict[str, Any]]:
                     if tc.data:
                         block["data"] = tc.data
                     content_blocks.append(block)
-                messages.append({"role": "assistant", "content": content_blocks})
+                messages.append(_with_reasoning({"role": "assistant", "content": content_blocks}))
                 pending_tool_calls = []
             else:
-                messages.append({"role": "assistant", "content": event.content})
+                messages.append(_with_reasoning({"role": "assistant", "content": event.content}))
 
         elif isinstance(event, ToolCall):
             pending_tool_calls.append(event)
@@ -188,7 +210,7 @@ def events_to_messages(events: list[Event]) -> list[dict[str, Any]]:
             if tc.data:
                 block["data"] = tc.data
             content_blocks.append(block)
-        messages.append({"role": "assistant", "content": content_blocks})
+        messages.append(_with_reasoning({"role": "assistant", "content": content_blocks}))
 
     if pending_tool_results:
         messages.append(_tool_results_message(pending_tool_results))
