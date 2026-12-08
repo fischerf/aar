@@ -10,7 +10,7 @@ import pytest
 
 from agent.core.logging import configure_logging
 
-_NOISY_LIBS = ("httpx", "httpcore", "asyncio")
+_NOISY_LIBS = ("httpx", "httpcore", "httpx2", "httpcore2", "asyncio")
 
 
 @pytest.fixture(autouse=True)
@@ -99,12 +99,12 @@ class TestConfigureLogging:
 
     def test_silences_noisy_libs(self):
         configure_logging("WARNING")
-        for name in ("httpx", "httpcore", "asyncio"):
+        for name in ("httpx", "httpcore", "httpx2", "httpcore2", "asyncio"):
             assert logging.getLogger(name).level == logging.WARNING
 
     def test_noisy_libs_not_silenced_at_debug(self):
         configure_logging("DEBUG")
         # At DEBUG, we should NOT force these to WARNING
         # (they keep whatever level they had, which is NOTSET/0 by default)
-        for name in ("httpx", "httpcore", "asyncio"):
+        for name in ("httpx", "httpcore", "httpx2", "httpcore2", "asyncio"):
             assert logging.getLogger(name).level != logging.WARNING
