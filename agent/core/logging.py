@@ -48,8 +48,9 @@ def configure_logging(
             fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
             root.addHandler(fh)
 
-    # silence noisy HTTP internals, or un-silence them at DEBUG
-    for name in ("httpx", "httpcore", "asyncio"):
+    # silence noisy HTTP internals (httpx2: openai/anthropic/google-genai SDKs), or
+    # un-silence them at DEBUG
+    for name in ("httpx", "httpcore", "httpx2", "httpcore2", "asyncio"):
         if numeric > logging.DEBUG:
             logging.getLogger(name).setLevel(logging.WARNING)
         else:

@@ -11,6 +11,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.3] - 2026-12-08
+
+### Fixed
+- **`read_timeout` with openai 3.x** — the `openai` provider passed an
+  `httpx.Timeout`, which openai 3.x (built on `httpx2`) rejects: every prompt
+  failed with `TypeError: Invalid timeout`. It now passes `openai.Timeout`
+  (works with 2.x and 3.x).
+- **`httpx2` request logs** — `httpx2`/`httpcore2` (used by the openai,
+  anthropic and google-genai SDKs) are silenced like `httpx`/`httpcore` below
+  DEBUG.
+
+### Changed
+- **Upper bounds for the provider SDKs** — `openai<4`, `anthropic<3`,
+  `google-genai<4`, `httpx<1`, `pydantic<3`: a new major version no longer
+  lands in fresh installs (and bundled runtimes) before it has been tested.
+
+---
+
 ## [0.5.2] - 2026-12-07
 
 ### Changed

@@ -6,8 +6,6 @@ import json
 import os
 from typing import Any, AsyncIterator
 
-import httpx
-
 from agent.core.config import ProviderConfig
 from agent.core.events import ProviderMeta, StopReason, ToolCall
 from agent.core.multimodal import tool_images_followup_message
@@ -53,7 +51,9 @@ class OpenAIProvider(Provider):
             kwargs["timeout"] = float(timeout)
         elif "read_timeout" in config.extra:
             rt = config.extra["read_timeout"]
-            kwargs["timeout"] = httpx.Timeout(
+            # openai.Timeout: httpx.Timeout in openai 2.x, httpx2.Timeout in 3.x
+            # (an httpx.Timeout is rejected there).
+            kwargs["timeout"] = openai.Timeout(
                 None if rt is None else float(rt),
                 connect=10.0,
             )

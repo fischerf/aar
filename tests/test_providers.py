@@ -169,8 +169,8 @@ class TestOpenAINormalization:
         return provider
 
     def test_read_timeout_null_sets_unlimited(self):
-        """read_timeout=null should produce an httpx.Timeout with read=None (unlimited)."""
-        import httpx
+        """read_timeout=null should produce an openai.Timeout with read=None (unlimited)."""
+        import openai
 
         from agent.providers.openai import OpenAIProvider
 
@@ -184,13 +184,13 @@ class TestOpenAINormalization:
             OpenAIProvider(config)
         _, kwargs = mock_cls.call_args
         timeout = kwargs.get("timeout")
-        assert isinstance(timeout, httpx.Timeout)
+        assert isinstance(timeout, openai.Timeout)
         assert timeout.read is None
         assert timeout.connect == 10.0
 
     def test_read_timeout_value_sets_seconds(self):
-        """read_timeout=120 should produce httpx.Timeout(read=120, connect=10)."""
-        import httpx
+        """read_timeout=120 should produce openai.Timeout(read=120, connect=10)."""
+        import openai
 
         from agent.providers.openai import OpenAIProvider
 
@@ -204,8 +204,21 @@ class TestOpenAINormalization:
             OpenAIProvider(config)
         _, kwargs = mock_cls.call_args
         timeout = kwargs.get("timeout")
-        assert isinstance(timeout, httpx.Timeout)
+        assert isinstance(timeout, openai.Timeout)
         assert timeout.read == 120.0
+
+    def test_read_timeout_accepted_by_real_client(self):
+        """The real SDK client accepts the timeout (openai 3.x uses httpx2, not httpx)."""
+        from agent.providers.openai import OpenAIProvider
+
+        config = ProviderConfig(
+            name="openai",
+            model="gpt-4o-mini",
+            api_key="key",
+            extra={"read_timeout": None},
+        )
+        provider = OpenAIProvider(config)
+        assert provider._client.timeout.read is None
 
     def test_explicit_timeout_overrides_read_timeout(self):
         """extra.timeout takes precedence over extra.read_timeout."""
