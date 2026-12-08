@@ -104,7 +104,7 @@ the [releases](https://github.com/fischerf/aar-desktop/releases).
 
 ```bash
 # Latest release (CLI, TUI, MCP, ACP, all providers)
-pip install "aar-agent[all] @ git+https://github.com/fischerf/aar.git@v0.5.2"
+pip install "aar-agent[all] @ git+https://github.com/fischerf/aar.git@v0.5.3"
 ```
 
 The wheel and source archive are also attached to each

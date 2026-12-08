@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.5.3] - 2026-12-08
+
 ### Fixed
 - **`read_timeout` with openai 3.x** — the `openai` provider passed an
   `httpx.Timeout`, which openai 3.x (built on `httpx2`) rejects: every prompt
