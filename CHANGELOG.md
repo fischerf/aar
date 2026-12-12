@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.5.4] - 2026-12-12
+
 ### Security
 - **`windows` sandbox no longer labels the home folder** — the sandbox ran
   `icacls <workspace> /setintegritylevel (OI)(CI)Low` on its workspace, which
