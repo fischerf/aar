@@ -11,10 +11,15 @@ So the stamp is only ever applied to a folder aar may safely change:
 
 * never a system or personal folder (drive roots, Windows, Program Files,
   ProgramData, the profile and its known folders, AppData, Temp, OneDrive), nor
-  any parent of one;
+  any parent of one — compared after resolving junctions, links, ``subst``
+  drives and 8.3 short names, so another name for such a folder does not pass;
+* never an existing folder with files inside Windows, Program Files,
+  ProgramData or AppData (below ``%TEMP%`` is fine);
 * a folder that does not exist yet or is empty (aar creates it), a folder aar
   stamped before (recorded in ``~/.aar/windows_sandbox_folders.json``), or, if
-  the user opted in with ``allow_existing_workspace``, an existing folder.
+  the user opted in with ``allow_existing_workspace``, an existing folder;
+* a folder that already carries its own Low label (the workspace of an older
+  aar) is used as it is — nothing changes — and recorded.
 
 The record lives in ``~/.aar`` on purpose: that folder stays at Medium
 integrity, so sandboxed commands cannot add entries to it.
@@ -150,6 +155,79 @@ def protected_hit(path: str, protected: Iterable[str]) -> str | None:
         if qn.startswith(p + "\\"):
             return f"a parent of the system or personal folder {q}"
     return None
+
+
+# Folders whose existing sub-folders hold programs and program data.
+_SYSTEM_ENV = (
+    "SystemRoot",
+    "windir",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "ProgramData",
+    "ALLUSERSPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+)
+_TEMP_ENV = ("TEMP", "TMP")
+
+
+def _env_folders(names: Iterable[str], env: Mapping[str, str] | None) -> list[str]:
+    env = os.environ if env is None else env
+    lower = {k.lower(): v for k, v in env.items()}
+    out: list[str] = []
+    for name in names:
+        value = (lower.get(name.lower()) or "").strip()
+        if value and _norm(value) not in out:
+            out.append(_norm(value))
+    return out
+
+
+def system_folders(env: Mapping[str, str] | None = None) -> list[str]:
+    """Windows, Program Files, ProgramData and AppData (see :func:`inside_hit`)."""
+    out = _env_folders(_SYSTEM_ENV, env)
+    for profile in _env_folders(("USERPROFILE",), env):
+        appdata = _norm(ntpath.join(profile, "AppData"))
+        if appdata not in out:
+            out.append(appdata)
+    return out
+
+
+def temp_folders(env: Mapping[str, str] | None = None) -> list[str]:
+    return _env_folders(_TEMP_ENV, env)
+
+
+def inside_hit(path: str, folders: Iterable[str]) -> str | None:
+    """The folder of *folders* that *path* lies inside (not the folder itself), or None."""
+    p = _norm(path)
+    for q in folders:
+        if p.startswith(_norm(q).rstrip("\\") + "\\"):
+            return q
+    return None
+
+
+def resolve(path: str) -> str:
+    """Absolute *path* with junctions, links, ``subst`` drives and 8.3 names resolved.
+
+    The label is set on the folder a path leads to, so that is what has to be
+    checked: ``C:\\Users\\JOHNDO~1`` or a junction to the profile is the profile.
+    """
+    path = os.path.abspath(path)
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return path
+
+
+def _with_resolved(folders: Iterable[str]) -> list[str]:
+    """*folders* plus their resolved forms (shares are not contacted)."""
+    out: list[str] = []
+    for f in folders:
+        forms = [f] if f.startswith(("\\\\", "//")) else [f, resolve(f)]
+        for form in forms:
+            if form not in out:
+                out.append(form)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -354,14 +432,20 @@ def known_folder_paths() -> list[str]:  # pragma: no cover - Windows only
 # ---------------------------------------------------------------------------
 
 
-def _refusal(path: str, reason: str) -> str:
-    return (
+def _refusal(path: str, reason: str, *, opt_in: bool = False) -> str:
+    text = (
         f"Windows sandbox: not changing the permissions of {path} ({reason}). "
         "Commands run at Low integrity and can only write to a folder that is "
         "marked for it, and that mark spreads to everything inside the folder. "
         "Set safety.sandbox.windows.workspace to a new, empty folder (aar creates it), "
         'or use sandbox mode "local" or "wsl".'
     )
+    if opt_in:
+        text += (
+            " To use this folder with the files in it, set "
+            "safety.sandbox.windows.allow_existing_workspace to true."
+        )
+    return text
 
 
 #: Shown when aar asks before marking a folder (``windows_sandbox_folder`` approval).
@@ -379,20 +463,28 @@ def plan_workspace(
     protected: Iterable[str] | None = None,
     record_file: Path | None = None,
     current_label: Callable[[str], str | None] = lambda p: low_label(label_sddl(p)),
+    system: Iterable[str] | None = None,
+    temp: Iterable[str] | None = None,
 ) -> tuple[str, str | None]:
     """What :func:`prepare_workspace` would do, without changing anything.
 
     ``("ready", None)`` — aar's own folder, still marked;
+    ``("adopt", None)`` — already carries its own Low label (older aar): only recorded;
     ``("label", None)`` — the folder would be created/marked;
     ``("refuse", message)`` — it must not be marked.
     """
-    path = os.path.abspath(path)
+    given = os.path.abspath(path)
+    path = resolve(given)
+    forms = [path] if _norm(given) == _norm(path) else [path, given]
     if protected is None:
         protected = protected_folders(known=known_folder_paths())
-    hit = protected_hit(path, protected)
-    if hit:
-        return "refuse", _refusal(path, f"it is {hit}")
-    recorded = any(_norm(x) == _norm(path) for x in recorded_folders(record_file))
+    protected = _with_resolved(protected)
+    for form in forms:
+        hit = protected_hit(form, protected)
+        if hit:
+            return "refuse", _refusal(form, f"it is {hit}")
+    names = {_norm(form) for form in forms}
+    recorded = any(_norm(x) in names for x in recorded_folders(record_file))
     if not os.path.exists(path):
         return "label", None
     if not os.path.isdir(path):
@@ -400,8 +492,22 @@ def plan_workspace(
     if recorded:
         # Ours and still marked: do not touch the tree again.
         return ("ready", None) if current_label(path) == "explicit" else ("label", None)
-    if os.listdir(path) and not allow_existing:
-        return "refuse", _refusal(path, "it already contains files and was not created by aar")
+    has_files = bool(os.listdir(path))
+    if has_files:
+        # Programs and their data: never, whatever the user allowed.
+        system = _with_resolved(system_folders() if system is None else system)
+        temp = _with_resolved(temp_folders() if temp is None else temp)
+        hit = inside_hit(path, system)
+        if hit and not inside_hit(path, temp):
+            return "refuse", _refusal(
+                path, f"it is an existing folder inside the system folder {hit}"
+            )
+    if current_label(path) == "explicit":
+        return "adopt", None  # marked before (older aar): nothing to change
+    if has_files and not allow_existing:
+        return "refuse", _refusal(
+            path, "it already contains files and was not created by aar", opt_in=True
+        )
     return "label", None
 
 
@@ -413,23 +519,34 @@ def prepare_workspace(
     record_file: Path | None = None,
     stamp: Callable[[str], str | None] = stamp_low,
     current_label: Callable[[str], str | None] = lambda p: low_label(label_sddl(p)),
+    system: Iterable[str] | None = None,
+    temp: Iterable[str] | None = None,
 ) -> str | None:
     """Make *path* writable for Low-integrity commands if that is safe.
 
     Returns ``None`` when the workspace is ready, otherwise a message for the
     model/user explaining why commands do not run.
     """
-    path = os.path.abspath(path)
+    path = resolve(path)
     action, message = plan_workspace(
         path,
         allow_existing=allow_existing,
         protected=protected,
         record_file=record_file,
         current_label=current_label,
+        system=system,
+        temp=temp,
     )
     if action == "refuse":
         return message
     if action == "ready":
+        return None
+    if action == "adopt":
+        try:
+            _record(path, record_file)
+        except OSError as exc:
+            logger.warning("Windows sandbox: could not record %s: %s", path, exc)
+        logger.info("Windows sandbox: %s is already marked for Low integrity", path)
         return None
     if not os.path.exists(path):
         try:
