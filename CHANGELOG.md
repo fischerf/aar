@@ -11,6 +11,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.4] - 2026-12-12
+
+### Security
+- **`windows` sandbox no longer labels the home folder** — the sandbox ran
+  `icacls <workspace> /setintegritylevel (OI)(CI)Low` on its workspace, which
+  without `windows.workspace` was the current directory — often the home
+  folder. The Low label spread through the whole profile (every Low-integrity
+  process could write there) and broke installers. The label is now only set
+  on a new or empty folder (aar creates it and records it in
+  `~/.aar/windows_sandbox_folders.json`) or one recorded before; never on
+  drive roots, system folders, the profile, its known folders (also when
+  redirected), `%TEMP%`, or a parent of these. Otherwise commands are refused
+  with an explanation. `windows.allow_existing_workspace` permits an existing
+  folder with files. Nothing is labelled with `use_low_integrity: false`, and a
+  failing `icacls` is no longer ignored.
+- **Asked before the first permission change** — before the `windows` sandbox
+  labels a folder for the first time, aar asks through the normal approval
+  path (`windows_sandbox_folder`: terminal prompt / ACP permission card), even
+  when commands need no approval. "No" (or no way to ask) means the commands do
+  not run. `windows.confirm_workspace_label: false` skips the question.
+- **`auto` no longer picks `windows`** — on Windows `auto` now means `local`;
+  the `windows` mode has to be chosen explicitly (with its own workspace).
+
+- **PowerShell deny-list: permissions, admin rights, machine registry** — new
+  default `denied_powershell_patterns`: `icacls … /setintegritylevel` anywhere;
+  `icacls`/`cacls` access or owner changes, `takeown` and `Set-Acl` on a
+  profile, system folder or drive root; `Start-Process -Verb RunAs`, `runas`,
+  `sudo`; `reg add/delete/import/…` and `Set-ItemProperty`/`New-Item`/… on
+  `HKLM`. Reading permissions and user-scope (`HKCU`) changes stay allowed.
+
+### Added
+- **`AAR_EXTRA_ALLOWED_PATHS`** — folders (`os.pathsep`-separated) added to
+  `safety.allowed_paths` as `<folder>/**`, for host apps that start aar in their
+  own working folder but let the file tools reach the user's folders. No effect
+  when `allowed_paths` is empty.
+- **Safety profile `desktop`** (`AAR_SAFETY_PROFILE=desktop`) — for host apps
+  that share `~/.aar/config.json` with the CLI (Aar Desktop): forces sandbox
+  mode `local`, keeps approvals for writes and commands on (also refuses ACP
+  session mode `auto`), and always applies the built-in deny-lists (config
+  entries are added, not substituted). Overridden settings are logged as
+  warnings. Everything else in the config still applies.
+- **`aar sandbox repair [folder…]`** — removes a Low label an older aar put on
+  the home folder, its known folders, `Users`, the system drive or system
+  folders (or the given folders); everything inside loses the inherited label
+  with it. aar's own sandbox folders are left alone.
+
+---
+
 ## [0.5.3] - 2026-12-08
 
 ### Fixed

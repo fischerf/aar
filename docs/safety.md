@@ -194,6 +194,34 @@ The `--read-only` flag is available on `aar serve` for global read-only mode.
 | `--allowed-paths TEXT` | chat, run, tui | Comma-separated globs (overrides `--restrict-to-cwd`) |
 | `--config PATH` | chat, run, tui, serve | Load full `AgentConfig` from a JSON file |
 
+## Safety profile for host apps (`AAR_SAFETY_PROFILE`)
+
+An application that starts aar for non-technical users — Aar Desktop sets
+`AAR_SAFETY_PROFILE=desktop` — shares `~/.aar/config.json` with the CLI. So the
+settings a developer chose for the command line do not silently apply there,
+the `desktop` profile overrides the safety-relevant ones after the config and
+flags are loaded:
+
+- sandbox mode `local` (no `windows` sandbox that changes folder permissions);
+- `require_approval_for_writes` and `require_approval_for_execute` stay `true`,
+  and the ACP session mode `auto` is refused;
+- the built-in `denied_paths`, `denied_commands`, `denied_command_patterns`,
+  `denied_powershell_patterns` and `sandbox.env_denylist_patterns` always
+  apply — entries from the config are added to them, not substituted.
+
+Each override is logged as a warning (`Safety profile desktop: …`). Providers,
+models, tools and everything else from the config still apply; `read_only:
+true` is kept.
+
+### Extra allowed folders (`AAR_EXTRA_ALLOWED_PATHS`)
+
+`allowed_paths` defaults to `<cwd>/**`. A host app that starts aar in its own
+working folder (Aar Desktop: `Documents/Aar`) names the user's folders the file
+tools may still use in `AAR_EXTRA_ALLOWED_PATHS` (separated by `;` on Windows,
+`:` elsewhere); each is added as `<folder>/**`. This applies with or without a
+safety profile. An empty `allowed_paths` (everything not denied is allowed) is
+left as it is.
+
 ## Configuration file
 
 Create a JSON file matching the `AgentConfig` schema:
@@ -287,16 +315,16 @@ For the full execution-path diagrams and honest per-mode strength/weakness analy
 | `linux` | Linux ≥ 5.13 | Landlock LSM (write-restricted to workspace) + `ulimit -v` memory cap |
 | `windows` | Windows | Job Object (memory/process caps) + Low Integrity Level (write-restricted) |
 | `wsl` | Windows | Dedicated WSL2 distro (`wsl -d <distro> -- sh -c <cmd>`) |
-| `auto` | all | Picks `linux` on Linux, `windows` on Windows, `local` elsewhere |
+| `auto` | all | Picks `linux` on Linux, `local` on Windows and elsewhere (`windows` is never chosen implicitly) |
 
 ### Choosing a mode
 
 ```
 Trusted local dev            →  local    (default, no overhead)
 Linux production             →  linux    (strongest — Landlock is kernel-enforced)
-Windows production           →  windows  (Job Object + Low Integrity)
+Windows production           →  windows  (Job Object + Low Integrity; needs its own workspace folder)
 Windows, multi-language      →  wsl      (disposable Alpine/Ubuntu execution environment)
-Any production, cross-plat   →  auto     (picks best available for the platform)
+Any production, cross-plat   →  auto     (linux on Linux, local everywhere else)
 macOS                        →  local    (no OS-level sandbox available)
 ```
 
@@ -378,11 +406,47 @@ Windows has no equivalent of Landlock. The `windows` mode layers two mechanisms:
 **2. Low Integrity Level** (optional, `windows.use_low_integrity: true` by default):
 - The subprocess runs at Windows Mandatory Integrity Level *Low* (the same level as IE Protected Mode and sandboxed browser tabs)
 - A Low-integrity process **cannot write to** Medium/High-integrity locations: user profile (`C:\Users\<you>`), `C:\Program Files`, registry
-- The workspace is stamped as Low-integrity-writable via `icacls /setintegritylevel Low` so the subprocess *can* write there
+- The workspace is stamped as Low-integrity-writable via `icacls /setintegritylevel (OI)(CI)Low` so the subprocess *can* write there (see [The workspace folder](#the-workspace-folder-of-windows-mode) — only a new/empty folder)
 - Fails closed: if the helper cannot lower its token, the command is not run (exit code 1, `aar sandbox: could not lower the integrity level`) — for `bash` and `powershell` alike. Only when the helper cannot be started at all (no Python executable) does the sandbox fall back to Job Object only, logging a warning
 - Verified with PowerShell and Git for Windows' bash. **Not yet verified with WSL's `bash.exe`:** before this fix, bash in `windows` mode never actually ran at Low integrity. If WSL refuses Low-integrity callers on your machine, bash commands fail instead of running unprotected — use `sandbox.mode: "wsl"` for WSL bash, or set `windows.use_low_integrity: false` to keep only the Job Object limits
 
 **`icacls` role clarification**: `icacls` here is used correctly — it grants the Low-integrity subprocess write access *to the workspace*, not to restrict it. The restriction comes from the Low Integrity token.
+
+#### The workspace folder of `windows` mode
+
+The Low label is inherited by **everything inside** the workspace and stays on
+disk. On a folder like your home folder it would make the whole profile
+(AppData, Documents, …) writable for *every* Low-integrity process on the
+machine — and it breaks installers. So aar only labels a folder that is safe to
+change:
+
+- **never** a drive root, `Windows`, `Program Files`, `ProgramData`, `Users`,
+  your profile folder or its known folders (Desktop, Documents, Downloads,
+  Pictures, Music, Videos, AppData, OneDrive, …, including redirected ones),
+  `%TEMP%`, or any parent of these;
+- a folder that does **not exist yet or is empty** — aar creates it, labels it
+  and records it in `~/.aar/windows_sandbox_folders.json`;
+- a folder aar recorded before (it is not labelled a second time);
+- an existing folder with files only with `"allow_existing_workspace": true`.
+
+Before a folder is marked the **first time**, aar asks — also when commands
+need no approval otherwise: a `windows_sandbox_folder` approval with the folder
+and what the change means (terminal prompt, or a permission card over ACP).
+"No" stops the commands of this run; without an approval callback (headless
+runs) the answer is "no". `"confirm_workspace_label": false` skips the question
+for automated setups. Folders aar marked before are not asked again.
+
+Otherwise commands are refused with an explanation instead of running. Without
+`workspace` the current directory is used — usually *not* a valid choice, so set
+a dedicated folder. With `use_low_integrity: false` no folder is labelled.
+
+**Repairing a labelled folder** (older aar versions labelled the current
+directory, often the home folder): `aar sandbox repair` checks the home folder,
+its known folders, `Users`, the system drive and the system folders and removes
+an explicit Low label; everything below loses the inherited label with it.
+`aar sandbox repair <folder>` repairs a specific folder. Folders aar created for
+the sandbox are left alone. If a folder cannot be changed, run it again as
+administrator.
 
 **Configuration:**
 
@@ -392,7 +456,7 @@ Windows has no equivalent of Landlock. The `windows` mode layers two mechanisms:
     "sandbox": {
       "mode": "windows",
       "windows": {
-        "workspace": "C:/Users/user/project",
+        "workspace": "C:/Users/user/aar-sandbox",
         "max_memory_mb": 512,
         "max_processes": 10,
         "use_low_integrity": true
@@ -409,7 +473,7 @@ safety = SafetyConfig(
     sandbox=SandboxConfig(
         mode="windows",
         windows=WindowsSandboxConfig(
-            workspace="C:/Users/user/project",
+            workspace="C:/Users/user/aar-sandbox",
             max_memory_mb=512,
             max_processes=10,
             use_low_integrity=True,
@@ -590,8 +654,7 @@ The agent can invoke native Windows executables from inside the distro via WSL2 
   "safety": {
     "sandbox": {
       "mode": "auto",
-      "linux":   { "workspace": "/home/user/project" },
-      "windows": { "workspace": "C:/Users/user/project" }
+      "linux":   { "workspace": "/home/user/project" }
     }
   }
 }
@@ -602,7 +665,7 @@ Selection logic:
 | Platform | Selected mode |
 |----------|--------------|
 | Linux (`sys.platform.startswith("linux")`) | `linux` (Landlock + ulimit) |
-| Windows (`os.name == "nt"`) | `windows` (Job Object + Low Integrity) |
+| Windows (`os.name == "nt"`) | `local` — `windows` changes folder permissions, so it has to be chosen explicitly together with its own [workspace folder](#the-workspace-folder-of-windows-mode) |
 | macOS / other Unix | `local` (no OS-level sandbox available) |
 
 ### `local` — no sandbox
@@ -766,10 +829,12 @@ an isolating sandbox mode, if you need a real limit.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `workspace` | `str \| None` | `None` (→ cwd) | Workspace root path stamped Low-integrity-writable |
+| `workspace` | `str \| None` | `None` (→ cwd) | Workspace root path stamped Low-integrity-writable — must be new/empty or aar's own ([details](#the-workspace-folder-of-windows-mode)) |
 | `max_memory_mb` | `int` | `512` | Working-set limit via Job Object |
 | `max_processes` | `int` | `10` | Max active child processes — Job Object |
 | `use_low_integrity` | `bool` | `True` | Run subprocess at Windows Low Integrity level |
+| `allow_existing_workspace` | `bool` | `False` | Also stamp an existing folder with files (never system/personal folders) |
+| `confirm_workspace_label` | `bool` | `True` | Ask (`windows_sandbox_folder` approval) before a folder is stamped the first time |
 
 **`WslSandboxConfig`:**
 

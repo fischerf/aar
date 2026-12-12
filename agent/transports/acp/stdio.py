@@ -59,6 +59,17 @@ from .common import (
 logger = logging.getLogger(__name__)
 
 
+def _refuse_auto_under_profile(mode_id: str) -> None:
+    """The desktop safety profile keeps approvals on: no ``auto`` session mode."""
+    from agent.safety.profile import desktop_profile_active
+
+    if mode_id == "auto" and desktop_profile_active():
+        raise ValueError(
+            'Session mode "auto" is not available here (safety profile "desktop"): '
+            "writes and commands always need approval."
+        )
+
+
 class AarAcpAgent:
     """Aar agent wrapped as an ACP stdio agent via the official SDK.
 
@@ -605,6 +616,7 @@ class AarAcpAgent:
         validate_session_id(session_id)
         base_cfg = self._session_configs.get(session_id, self._config)
         safety = base_cfg.safety
+        _refuse_auto_under_profile(mode_id)
 
         if mode_id == "auto":
             new_safety = safety.model_copy(
@@ -734,6 +746,7 @@ class AarAcpAgent:
             logger.info("ACP: session %s reasoning effort → %s", session_id, effort)
         elif config_id == "mode":
             mode_id = str(value)
+            _refuse_auto_under_profile(mode_id)
             if mode_id == "auto":
                 new_safety = safety.model_copy(
                     update={

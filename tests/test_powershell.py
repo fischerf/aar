@@ -506,6 +506,32 @@ DENIED_POWERSHELL = [
     "Add-MpPreference -ExclusionPath C:\\",
     "wevtutil cl System",
     "Clear-EventLog -LogName Application",
+    # permissions: Low labels anywhere, owner/access changes on critical folders
+    r"icacls $env:USERPROFILE /setintegritylevel (OI)(CI)Low",
+    r"icacls.exe D:\work /setintegritylevel L",
+    r"icacls C:\Users\max /grant Everyone:F /T",
+    r"icacls $env:USERPROFILE\Documents /reset /T",
+    r"icacls C:\Windows /setowner max",
+    r"icacls C:\ /deny Users:W",
+    r"cacls C:\Users\max /E /G Everyone:F",
+    r"takeown /f C:\Users\max /r /d y",
+    r"takeown /F $env:ProgramFiles",
+    r"Get-Acl x | Set-Acl -Path $env:USERPROFILE",
+    r"Set-Acl C:\Windows -AclObject $a",
+    # administrator rights
+    "Start-Process powershell -Verb RunAs",
+    "Start-Process cmd -Verb:runAs -ArgumentList '/c whoami'",
+    "Start-Process setup.exe -v 'RunAs'",
+    r"runas /user:Administrator cmd",
+    "sudo winget install x",
+    "Get-Date; sudo reg add x",
+    # machine-wide registry writes
+    r"reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\Installer /v DisableMSI /t REG_DWORD /d 1",
+    r"reg.exe delete HKEY_LOCAL_MACHINE\SOFTWARE\x /f",
+    r"reg import settings.reg",
+    r"Set-ItemProperty -Path HKLM:\SOFTWARE\Policies\x -Name y -Value 1",
+    r"New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer' -Force",
+    r"sp Registry::HKEY_LOCAL_MACHINE\SYSTEM\x -Name y -Value 0",
     # the shared deny-list applies too
     "rm -rf /",
     "Write-Output x; shutdown -h now",
@@ -532,6 +558,19 @@ ALLOWED_POWERSHELL = [
     r'Get-Content "C:\Temp\"; Write-Output "Inhalt"',
     r'Select-String -Path "C:\Daten\" -Pattern "halt"',
     "Write-Output 'Grüße'",
+    # permissions of the user's own project files, reading ACLs
+    r"icacls C:\Users\max\project\data /grant max:F /T",
+    r"icacls $env:USERPROFILE",
+    r"icacls C:\Users\max /T /C",
+    r"Get-Acl $env:USERPROFILE | Format-List",
+    r"takeown /f C:\Users\max\project\old.txt",
+    # user-scope registry, reading HKLM
+    r"Set-ItemProperty -Path HKCU:\Software\MyApp -Name x -Value 1",
+    r"reg add HKCU\Software\MyApp /v x /d 1 /f",
+    r"Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion",
+    # words that merely contain the patterns
+    "Write-Output 'pseudo code'",
+    "Get-Help Start-Process -Parameter Verb",
 ]
 
 

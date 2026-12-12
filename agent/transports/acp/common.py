@@ -22,8 +22,18 @@ logger = logging.getLogger(__name__)
 def _load_default_config() -> AgentConfig:
     from pathlib import Path
 
+    from agent.safety.profile import (
+        apply_desktop_profile,
+        apply_extra_allowed_paths,
+        desktop_profile_active,
+    )
+
     p = Path.home() / ".aar" / "config.json"
-    return load_config(p) if p.is_file() else AgentConfig()
+    cfg = load_config(p) if p.is_file() else AgentConfig()
+    if desktop_profile_active():
+        apply_desktop_profile(cfg)
+    apply_extra_allowed_paths(cfg)
+    return cfg
 
 
 async def _auto_approve(spec: ToolSpec, tc: ToolCall) -> ApprovalResult:
