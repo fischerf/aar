@@ -311,10 +311,19 @@ Integrity sandbox:
     "require_approval_for_writes": true,
     "require_approval_for_execute": true,
     "allowed_paths": ["<cwd>/**"],
-    "sandbox": { "mode": "windows" }
+    "sandbox": {
+      "mode": "windows",
+      "windows": { "workspace": "C:/Users/you/aar-sandbox" }
+    }
   }
 }
 ```
+
+The `windows` mode needs a folder of its own: aar creates `workspace` and marks
+it writable for Low-integrity commands; it refuses the home folder, its known
+folders and any folder that already contains files
+([details](safety.md#the-workspace-folder-of-windows-mode)). Start aar in that
+folder so file tools (`<cwd>`) and commands work on the same files.
 
 `"mode": "local"` works as well (no OS isolation; with `allowed_paths` set,
 every command is then forced through approval). Set `"executable": "pwsh"` to

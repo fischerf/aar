@@ -201,6 +201,18 @@ def _build_config(
     if log_file is not None:
         cfg.log_file = Path(log_file)
 
+    # A host app (Aar Desktop) may force safe settings over the shared config
+    # and name folders outside its working folder the file tools may use.
+    from agent.safety.profile import (
+        apply_desktop_profile,
+        apply_extra_allowed_paths,
+        desktop_profile_active,
+    )
+
+    if desktop_profile_active():
+        apply_desktop_profile(cfg)
+    apply_extra_allowed_paths(cfg)
+
     return cfg
 
 
@@ -2325,6 +2337,63 @@ def sandbox_reset(
         packages=packages,
         force=False,
     )
+
+
+@_sandbox_app.command("repair")
+def sandbox_repair(
+    folders: Optional[list[str]] = typer.Argument(
+        None,
+        help="Folders to repair. Default: your home folder, its known folders and the "
+        "system folders.",
+    ),
+) -> None:
+    """Remove a Low integrity label that the windows sandbox put on a folder.
+
+    Older aar versions marked the workspace of sandbox mode "windows" for Low
+    integrity even when it was the home folder; the mark spreads to everything
+    inside and can break installers and other programs. Folders aar created for
+    the sandbox itself are left alone.
+    """
+    import os
+
+    from agent.safety import win_integrity as wi
+
+    if os.name != "nt":
+        console.print("[yellow]Integrity labels exist only on Windows.[/]")
+        raise typer.Exit(0)
+
+    targets = (
+        [os.path.abspath(f) for f in folders]
+        if folders
+        else wi.repair_targets(known=wi.known_folder_paths())
+    )
+    rows = wi.repair_labels(targets)
+    labels = {
+        "removed": "[green]Low label removed[/]",
+        "ok": "[dim]ok[/]",
+        "inherited": "[yellow]inherits a Low label from a parent folder[/] – repair that folder",
+        "missing": "[dim]does not exist[/]",
+    }
+    failed = False
+    for path, outcome in rows:
+        if outcome.startswith("error"):
+            failed = True
+            console.print(f"  [red]{outcome}[/]  {path}")
+        elif outcome != "missing" or folders:
+            console.print(f"  {labels.get(outcome, outcome)}  {path}")
+    if not any(o == "removed" for _, o in rows) and not failed:
+        console.print("[green]Nothing to repair.[/]")
+    recorded = wi.recorded_folders()
+    if recorded:
+        console.print("\n[dim]Sandbox folders created by aar (left as they are):[/]")
+        for f in recorded:
+            console.print(f"  [dim]{f}[/]")
+    if failed:
+        console.print(
+            "\n[yellow]Some folders could not be changed. Run this command again in a "
+            "terminal opened with “Run as administrator”.[/]"
+        )
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

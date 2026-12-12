@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import os
-import sys
 import time
 
 from agent.core.config import SafetyConfig, ToolConfig
@@ -20,15 +18,21 @@ from agent.safety.sandbox import (
     Sandbox,
     WindowsSubprocessSandbox,
     WslDistroSandbox,
+    resolve_sandbox_mode,
 )
 from agent.tools.registry import ToolRegistry
-from agent.tools.schema import SideEffect, ToolOutput
+from agent.tools.schema import SideEffect, ToolOutput, ToolSpec
 
 logger = logging.getLogger(__name__)
 
 # Side effects that cannot change what a sibling call in the same batch observes.
 # EXTERNAL (MCP) is deliberately absent: the bridge cannot tell a read from a write.
 _CONCURRENT_SAFE = frozenset({SideEffect.NONE, SideEffect.READ, SideEffect.NETWORK})
+
+# Tools that run their commands through ``self.sandbox``.
+_SANDBOX_SHELL_TOOLS = frozenset({"bash", "powershell"})
+# Name of the approval asked before the ``windows`` sandbox marks its folder.
+SANDBOX_FOLDER_APPROVAL = "windows_sandbox_folder"
 
 # S7 — Resolve jsonschema once at import time and surface a loud one-shot
 # warning if it isn't installed. Previously ``_validate_arguments`` swallowed
@@ -62,14 +66,7 @@ class ToolExecutor:
         sc = safety_config or SafetyConfig()
         # Resolve "auto" to the actual platform mode so the policy can make
         # accurate decisions (e.g. forced bash approval on non-isolating modes).
-        _raw_mode = sc.sandbox.mode
-        if _raw_mode == "auto":
-            if os.name == "nt":
-                _raw_mode = "windows"
-            elif sys.platform.startswith("linux"):
-                _raw_mode = "linux"
-            else:
-                _raw_mode = "local"
+        _raw_mode = resolve_sandbox_mode(sc.sandbox.mode)
         policy_kwargs: dict = dict(
             read_only=sc.read_only,
             require_approval_for_writes=sc.require_approval_for_writes,
@@ -89,6 +86,7 @@ class ToolExecutor:
         self.policy = SafetyPolicy(policy_cfg)
         self.permissions = PermissionManager(approval_callback)
         self.sandbox = _create_sandbox(sc)
+        self._folder_lock = asyncio.Lock()
 
     async def execute(self, tool_calls: list[ToolCall], parallel: bool = True) -> list[ToolResult]:
         """Execute a batch of tool calls and return results.
@@ -106,6 +104,45 @@ class ToolExecutor:
             result = await self._execute_one(tc)
             results.append(result)
         return results
+
+    async def _confirm_sandbox_folder(self, tc: ToolCall) -> str | None:
+        """Ask before the ``windows`` sandbox marks its folder the first time.
+
+        The Low integrity label changes Windows permissions of the folder and of
+        everything inside it, and it outlives aar — so it is never applied
+        silently, even when commands themselves need no approval. The question
+        goes through the normal approval callback as a ``windows_sandbox_folder``
+        call (terminal prompt / ACP permission card). Returns an error text when
+        the command must not run.
+        """
+        sb = self.sandbox
+        if (
+            tc.tool_name not in _SANDBOX_SHELL_TOOLS
+            or not isinstance(sb, WindowsSubprocessSandbox)
+            or not sb.confirm_workspace_label
+        ):
+            return None
+        async with self._folder_lock:
+            if sb._workspace_prepared:
+                return sb._workspace_problem  # decided earlier (declined, refused or ready)
+            folder = sb.workspace_label_pending()
+            if folder is None:
+                return None  # nothing to change, or refused (the command explains)
+            from agent.safety.win_integrity import LABEL_EFFECT
+
+            spec = ToolSpec(
+                name=SANDBOX_FOLDER_APPROVAL,
+                description=LABEL_EFFECT,
+                side_effects=[SideEffect.WRITE],
+            )
+            call = ToolCall(
+                tool_name=SANDBOX_FOLDER_APPROVAL,
+                tool_call_id=f"{tc.tool_call_id}-folder",
+                arguments={"folder": folder, "effect": LABEL_EFFECT},
+            )
+            if await self.permissions.request_approval(spec, call) == PolicyDecision.DENY:
+                sb.decline_workspace_label()
+            return sb._prepare_workspace()
 
     def _can_run_concurrently(self, tool_calls: list[ToolCall]) -> bool:
         """True if no call in the batch can change what another one observes.
@@ -150,6 +187,11 @@ class ToolExecutor:
             approval = await self.permissions.request_approval(spec, tc)
             if approval == PolicyDecision.DENY:
                 return _error_result(tc, "denied", "tool call denied by user")
+
+        # --- First Windows permission change of the ``windows`` sandbox ---
+        refusal = await self._confirm_sandbox_folder(tc)
+        if refusal:
+            return _error_result(tc, "denied", refusal)
 
         # --- Execute ---
         # ``None`` disables the outer guard entirely; ``wait_for(timeout=None)``
@@ -320,15 +362,7 @@ def _validate_arguments(arguments: dict, schema: dict) -> str | None:
 
 def _create_sandbox(config: SafetyConfig) -> Sandbox:
     sb = config.sandbox
-    mode = sb.mode
-
-    if mode == "auto":
-        if os.name == "nt":
-            mode = "windows"
-        elif sys.platform.startswith("linux"):
-            mode = "linux"
-        else:
-            mode = "local"
+    mode = resolve_sandbox_mode(sb.mode)
 
     # H2 — the deny-list is shared by every backend so widening a mode's
     # ``allowed_env_vars`` can't accidentally re-expose provider credentials.
@@ -356,6 +390,8 @@ def _create_sandbox(config: SafetyConfig) -> Sandbox:
             max_memory_mb=sb.windows.max_memory_mb,
             max_processes=sb.windows.max_processes,
             use_low_integrity=sb.windows.use_low_integrity,
+            allow_existing_workspace=sb.windows.allow_existing_workspace,
+            confirm_workspace_label=sb.windows.confirm_workspace_label,
             allowed_env_vars=sb.windows.allowed_env_vars,
             env_denylist_patterns=denylist,
         )

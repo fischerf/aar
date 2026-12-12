@@ -19,6 +19,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Patched by tests; the workspace label only exists on Windows.
+_IS_WINDOWS = os.name == "nt"
+
 # S4 — POSIX-style environment variable name. Used by ``WslDistroSandbox`` to
 # reject keys that would otherwise break out of the ``KEY=value`` shell
 # prefix and inject arbitrary shell.
@@ -263,11 +266,16 @@ PROGRAM_EXEC_MODES = frozenset({"local", "windows"})
 
 
 def resolve_sandbox_mode(mode: str) -> str:
-    """Resolve ``auto`` to the concrete mode ``_create_sandbox`` picks."""
+    """Resolve ``auto`` to the concrete mode ``_create_sandbox`` picks.
+
+    On Windows ``auto`` means ``local``: the ``windows`` mode changes the
+    integrity label of its workspace folder and therefore needs an explicit
+    choice (and a dedicated folder) — it is never picked implicitly.
+    """
     if mode != "auto":
         return mode
-    if os.name == "nt":
-        return "windows"
+    if _IS_WINDOWS:
+        return "local"
     if sys.platform.startswith("linux"):
         return "linux"
     return "local"
@@ -823,6 +831,11 @@ class WindowsSubprocessSandbox(Sandbox):
        locations (user profile, Program Files, registry), effectively restricting
        writes to the workspace (which is stamped as Low-integrity-writable via
        ``icacls``).
+
+    The stamp spreads to everything below the workspace, so it is only applied
+    to a new/empty folder or one aar stamped before — never to system or
+    personal folders (see :mod:`agent.safety.win_integrity`).  Otherwise
+    commands are refused with an explanation instead of running.
     """
 
     _helper_path: str | None = None  # legacy/back-compat sentinel — unused after S5
@@ -835,6 +848,8 @@ class WindowsSubprocessSandbox(Sandbox):
         allowed_env_vars: list[str] | None = None,
         use_low_integrity: bool = True,
         env_denylist_patterns: list[str] | None = None,
+        allow_existing_workspace: bool = False,
+        confirm_workspace_label: bool = True,
     ) -> None:
         self.workspace = workspace or os.getcwd()
         self.max_memory_mb = max_memory_mb
@@ -846,7 +861,11 @@ class WindowsSubprocessSandbox(Sandbox):
             else list(env_denylist_patterns)
         )
         self.use_low_integrity = use_low_integrity
-        self._workspace_stamped = False
+        self.allow_existing_workspace = allow_existing_workspace
+        # Ask the user (approval callback) before a folder is marked the first time.
+        self.confirm_workspace_label = confirm_workspace_label
+        self._workspace_prepared = False
+        self._workspace_problem: str | None = None
         # S5 — Helper path is per-instance, not class-level. Previously
         # ``_helper_path`` was a class attribute and ``close()`` unlinked the
         # file for every concurrent sandbox; the lazy-recreate self-heal still
@@ -874,27 +893,57 @@ class WindowsSubprocessSandbox(Sandbox):
             return self._helper_path_instance
 
     # ------------------------------------------------------------------
-    # icacls workspace stamping (one-time setup)
+    # Workspace label (one-time setup)
     # ------------------------------------------------------------------
 
-    def _stamp_workspace_integrity(self) -> None:
-        """Grant Low-integrity write access to the workspace via icacls."""
-        if self._workspace_stamped:
-            return
-        self._workspace_stamped = True
-        try:
-            import subprocess as _sp
+    def workspace_label_pending(self) -> str | None:
+        """The workspace path if the next command would mark it, else None.
 
-            _sp.run(
-                ["icacls", self.workspace, "/setintegritylevel", "(OI)(CI)Low"],
-                check=False,
-                capture_output=True,
-            )
-            logger.debug(
-                "WindowsSubprocessSandbox: stamped %s as Low-integrity-writable", self.workspace
-            )
-        except Exception as exc:
-            logger.debug("WindowsSubprocessSandbox: icacls stamp failed (non-fatal): %s", exc)
+        Lets the tool executor ask the user before the first Windows permission
+        change.  ``None`` when nothing would change (no Low integrity, already
+        prepared, aar's own folder still marked) or when the folder is refused —
+        the command then fails with the explanation from :meth:`_prepare_workspace`.
+        """
+        if not self.use_low_integrity or not _IS_WINDOWS or self._workspace_prepared:
+            return None
+        from agent.safety.win_integrity import plan_workspace
+
+        try:
+            action, _ = plan_workspace(self.workspace, allow_existing=self.allow_existing_workspace)
+        except Exception:
+            return None
+        return os.path.abspath(self.workspace) if action == "label" else None
+
+    def decline_workspace_label(self) -> None:
+        """The user said no: refuse commands for the rest of this sandbox's life."""
+        self._workspace_prepared = True
+        self._workspace_problem = (
+            f"Windows sandbox: the permission change for {os.path.abspath(self.workspace)} "
+            'was declined, so commands do not run. Use sandbox mode "local", or set '
+            "safety.sandbox.windows.workspace to a folder you agree to."
+        )
+
+    def _prepare_workspace(self) -> str | None:
+        """Make the workspace writable at Low integrity; an error text if refused.
+
+        Only relevant when commands run at Low integrity.  The result is cached
+        for the lifetime of the sandbox.
+        """
+        if not self.use_low_integrity or not _IS_WINDOWS:
+            return None
+        if not self._workspace_prepared:
+            from agent.safety.win_integrity import prepare_workspace
+
+            self._workspace_prepared = True
+            try:
+                self._workspace_problem = prepare_workspace(
+                    self.workspace, allow_existing=self.allow_existing_workspace
+                )
+            except Exception as exc:  # fail closed
+                self._workspace_problem = f"Windows sandbox: workspace check failed: {exc}"
+            if self._workspace_problem:
+                logger.warning("%s", self._workspace_problem)
+        return self._workspace_problem
 
     # ------------------------------------------------------------------
     # Environment builder
@@ -1027,7 +1076,9 @@ class WindowsSubprocessSandbox(Sandbox):
     ) -> SandboxResult:
         work_dir = cwd or self.workspace
         proc_env = self._build_env(env)
-        self._stamp_workspace_integrity()
+        problem = self._prepare_workspace()
+        if problem:
+            return SandboxResult(stderr=problem, exit_code=1)
 
         if self.use_low_integrity:
             result = await self._execute_low_integrity(command, timeout, work_dir, proc_env)
@@ -1132,7 +1183,9 @@ class WindowsSubprocessSandbox(Sandbox):
         """
         work_dir = cwd or self.workspace
         proc_env = self._build_env(env, PROGRAM_ENV_VARS)
-        self._stamp_workspace_integrity()
+        problem = self._prepare_workspace()
+        if problem:
+            return SandboxResult(stderr=problem, exit_code=1)
         with_stdin = stdin_data is not None
 
         proc: asyncio.subprocess.Process | None = None
