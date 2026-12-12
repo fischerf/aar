@@ -2385,7 +2385,7 @@ def sandbox_repair(
         console.print("[green]Nothing to repair.[/]")
     recorded = wi.recorded_folders()
     if recorded:
-        console.print("\n[dim]Sandbox folders created by aar (left as they are):[/]")
+        console.print("\n[dim]Sandbox folders of aar (left as they are):[/]")
         for f in recorded:
             console.print(f"  [dim]{f}[/]")
     if failed:

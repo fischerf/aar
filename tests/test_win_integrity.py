@@ -84,6 +84,22 @@ class TestProtectedFolders:
     def test_allowed(self, protected, path):
         assert wi.protected_hit(path, protected) is None
 
+    def test_system_and_temp_folders(self):
+        system = wi.system_folders(ENV)
+        for p in (
+            "c:\\windows",
+            "c:\\program files",
+            "c:\\programdata",
+            "c:\\users\\jörg\\appdata",
+        ):
+            assert p in system, p
+        assert "c:\\users\\jörg" not in system
+        assert wi.temp_folders(ENV) == ["c:\\users\\jörg\\appdata\\local\\temp"]
+        assert wi.inside_hit("C:\\Program Files\\Tool\\bin", system) == "c:\\program files"
+        assert wi.inside_hit("C:\\Program Files", system) is None  # the folder itself: protected
+        assert wi.inside_hit("C:\\Program Files2\\x", system) is None
+        assert wi.inside_hit("D:\\work\\aar", system) is None
+
     def test_repair_targets_parents_first(self):
         targets = wi.repair_targets(ENV)
         assert targets[0] == "c:\\"
@@ -153,6 +169,124 @@ class TestPrepareWorkspace:
         assert msg and "already contains files" in msg
         assert "safety.sandbox.windows.workspace" in msg
         assert fake.stamped == []
+        assert not (tmp_path / "record.json").exists()
+
+    def test_refusal_names_the_opt_in_only_where_it_helps(self, tmp_path):
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "notes.txt").write_text("x")
+        assert "allow_existing_workspace" in self.run(ws, _Fake(), tmp_path)
+        msg = self.run(ws, _Fake(), tmp_path, protected=[str(ws)])
+        assert "allow_existing_workspace" not in msg
+
+    def test_link_to_a_protected_folder_is_refused(self, tmp_path):
+        """Another name for the home folder (junction, link, short name) is the home folder."""
+        fake, home = _Fake(), tmp_path / "home"
+        home.mkdir()
+        (home / "file.txt").write_text("x")
+        link = tmp_path / "link"
+        try:
+            link.symlink_to(home, target_is_directory=True)
+        except OSError:
+            pytest.skip("cannot create links here")
+        msg = self.run(link, fake, tmp_path, protected=[str(home)], allow_existing=True)
+        assert msg and "system or personal folder" in msg
+        assert fake.stamped == []
+
+    def test_protected_folder_given_as_link_is_refused(self, tmp_path):
+        """The protected list itself may use another name (TEMP as a short name)."""
+        fake, home = _Fake(), tmp_path / "home"
+        home.mkdir()
+        link = tmp_path / "link"
+        try:
+            link.symlink_to(home, target_is_directory=True)
+        except OSError:
+            pytest.skip("cannot create links here")
+        assert self.run(home, fake, tmp_path, protected=[str(link)], allow_existing=True)
+        assert fake.stamped == []
+
+    def test_label_goes_to_the_resolved_folder(self, tmp_path):
+        fake, real = _Fake(), tmp_path / "real"
+        real.mkdir()
+        link = tmp_path / "link"
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:
+            pytest.skip("cannot create links here")
+        assert self.run(link, fake, tmp_path) is None
+        assert fake.stamped == [str(real)]
+        assert wi.recorded_folders(tmp_path / "record.json") == [str(real)]
+
+    def test_existing_folder_inside_a_system_folder_is_refused(self, tmp_path):
+        fake = _Fake()
+        programs = tmp_path / "AppData" / "Local" / "Programs"
+        programs.mkdir(parents=True)
+        (programs / "tool.exe").write_text("x")
+        msg = self.run(
+            programs,
+            fake,
+            tmp_path,
+            allow_existing=True,
+            system=[str(tmp_path / "AppData")],
+            temp=[],
+        )
+        assert msg and "inside the system folder" in msg
+        assert "allow_existing_workspace" not in msg
+        assert fake.stamped == []
+        # ... also when an older aar marked it
+        marked = _Fake(label="explicit")
+        assert self.run(
+            programs,
+            marked,
+            tmp_path,
+            allow_existing=True,
+            system=[str(tmp_path / "AppData")],
+            temp=[],
+        )
+        assert not (tmp_path / "record.json").exists()
+
+    def test_new_or_empty_folder_inside_a_system_folder_is_fine(self, tmp_path):
+        fake, appdata = _Fake(), tmp_path / "AppData"
+        (appdata / "empty").mkdir(parents=True)
+        for ws in (appdata / "aar" / "sandbox", appdata / "empty"):
+            assert self.run(ws, fake, tmp_path, system=[str(appdata)]) is None
+        assert fake.stamped == [str(appdata / "aar" / "sandbox"), str(appdata / "empty")]
+
+    def test_existing_folder_below_temp_is_not_a_system_folder(self, tmp_path):
+        fake = _Fake()
+        temp = tmp_path / "AppData" / "Local" / "Temp"
+        ws = temp / "work"
+        ws.mkdir(parents=True)
+        (ws / "a.txt").write_text("x")
+        kw = {"system": [str(tmp_path / "AppData")], "temp": [str(temp)]}
+        assert "already contains files" in self.run(ws, fake, tmp_path, **kw)
+        assert self.run(ws, fake, tmp_path, allow_existing=True, **kw) is None
+        assert fake.stamped == [str(ws)]
+
+    def test_folder_marked_by_an_older_aar_is_adopted(self, tmp_path):
+        """Upgrade: a dedicated workspace with files that already has its own Low label."""
+        fake, ws = _Fake(label="explicit"), tmp_path / "ws"
+        ws.mkdir()
+        (ws / "build.log").write_text("x")
+        assert self.run(ws, fake, tmp_path) is None
+        assert fake.stamped == [], "nothing is changed"
+        assert wi.recorded_folders(tmp_path / "record.json") == [str(ws)]
+        plan = wi.plan_workspace(
+            str(ws), protected=[], record_file=tmp_path / "r2.json", current_label=fake.current
+        )
+        assert plan == ("adopt", None)
+
+    def test_inherited_label_is_not_adopted(self, tmp_path):
+        fake, ws = _Fake(label="inherited"), tmp_path / "ws"
+        ws.mkdir()
+        (ws / "build.log").write_text("x")
+        assert "already contains files" in self.run(ws, fake, tmp_path)
+
+    def test_protected_folder_with_a_label_is_not_adopted(self, tmp_path):
+        fake, home = _Fake(label="explicit"), tmp_path / "home"
+        home.mkdir()
+        (home / "f").write_text("x")
+        assert self.run(home, fake, tmp_path, protected=[str(home)])
         assert not (tmp_path / "record.json").exists()
 
     def test_folder_with_files_allowed_on_request(self, tmp_path):
@@ -401,6 +535,16 @@ class TestConfirmFolder:
         assert r.is_error and "declined" in r.output
         assert setup["stamped"] == []
 
+    async def test_failing_check_runs_nothing_and_marks_nothing(self, setup, monkeypatch):
+        def boom(path, **kw):
+            raise PermissionError("no access")
+
+        monkeypatch.setattr(wi, "plan_workspace", boom)
+        ex, asked = setup["make"](setup["yes"])
+        assert ex.sandbox.workspace_label_pending() is None
+        assert "workspace check failed" in ex.sandbox._prepare_workspace()
+        assert asked == [] and setup["stamped"] == []
+
     async def test_other_tools_are_not_asked(self, setup):
         ex, asked = setup["make"](setup["no"])
         r = (await ex.execute([setup["call"]("read_file")]))[0]
@@ -447,6 +591,69 @@ class TestLabelsLive:
         assert wi.label_sddl(home) == before
         docs = os.path.join(home, "Documents")
         assert wi.prepare_workspace(docs, record_file=tmp_path / "rec.json")
+
+    def test_other_names_of_the_home_folder_are_refused(self, tmp_path):
+        """Short name and junction of the real profile, with allow_existing_workspace."""
+        import ctypes
+        import subprocess
+
+        home = os.environ["USERPROFILE"]
+        before = wi.label_sddl(home)
+        names = []
+        junction = tmp_path / "jct"
+        made = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junction), home], capture_output=True, check=False
+        )
+        if made.returncode == 0:
+            names.append(str(junction))
+        buf = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.kernel32.GetShortPathNameW(home, buf, 1024) and (
+            os.path.normcase(buf.value) != os.path.normcase(home)
+        ):
+            names.append(buf.value)
+        if not names:
+            pytest.skip("no junction and no short name available")
+        for name in names:
+            msg = wi.prepare_workspace(name, allow_existing=True, record_file=tmp_path / "rec.json")
+            assert msg and "system or personal folder" in msg, name
+        assert wi.label_sddl(home) == before
+        assert not (tmp_path / "rec.json").exists()
+
+    def test_existing_folder_inside_appdata_is_refused(self, tmp_path):
+        folder = os.path.join(os.environ["LOCALAPPDATA"], "Microsoft")
+        before = wi.label_sddl(folder)
+        msg = wi.prepare_workspace(folder, allow_existing=True, record_file=tmp_path / "rec.json")
+        assert msg and "inside the system folder" in msg
+        assert wi.label_sddl(folder) == before
+
+    def test_marked_folder_of_an_older_aar_is_adopted(self, tmp_path):
+        ws = tmp_path / "old"
+        ws.mkdir()
+        (ws / "f.txt").write_text("x")
+        assert wi.stamp_low(str(ws)) is None  # what an older aar did
+        rec = tmp_path / "rec.json"
+        assert wi.plan_workspace(str(ws), protected=[], record_file=rec) == ("adopt", None)
+        assert wi.prepare_workspace(str(ws), protected=[], record_file=rec) is None
+        assert [os.path.normcase(p) for p in wi.recorded_folders(rec)] == [
+            os.path.normcase(str(ws))
+        ]
+        assert wi.plan_workspace(str(ws), protected=[], record_file=rec) == ("ready", None)
+
+    async def test_commands_run_in_a_new_folder(self, tmp_path, monkeypatch):
+        """End to end: a new workspace is created, marked and writable at Low integrity."""
+        monkeypatch.setattr(wi, "default_record_file", lambda: tmp_path / "rec.json")
+        ws = tmp_path / "fresh"
+        sb = sbmod.WindowsSubprocessSandbox(workspace=str(ws))
+        try:
+            assert os.path.normcase(sb.workspace_label_pending()) == os.path.normcase(str(ws))
+            r = await sb.execute_program(["cmd.exe", "/c", "echo hi> out.txt"], timeout=60)
+            assert sb.workspace_label_pending() is None
+        finally:
+            await sb.close()
+        assert r.exit_code == 0, r.stderr
+        assert (ws / "out.txt").is_file()
+        assert wi.low_label(wi.label_sddl(str(ws))) == "explicit"
+        assert wi.recorded_folders(tmp_path / "rec.json")
 
     def test_known_folders_are_found(self):
         known = [os.path.normcase(p) for p in wi.known_folder_paths()]

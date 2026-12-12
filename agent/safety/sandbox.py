@@ -906,19 +906,25 @@ class WindowsSubprocessSandbox(Sandbox):
         """
         if not self.use_low_integrity or not _IS_WINDOWS or self._workspace_prepared:
             return None
-        from agent.safety.win_integrity import plan_workspace
+        from agent.safety.win_integrity import plan_workspace, resolve
 
         try:
             action, _ = plan_workspace(self.workspace, allow_existing=self.allow_existing_workspace)
-        except Exception:
+        except Exception as exc:  # fail closed: no question asked, so nothing is marked
+            self._workspace_prepared = True
+            self._workspace_problem = f"Windows sandbox: workspace check failed: {exc}"
+            logger.warning("%s", self._workspace_problem)
             return None
-        return os.path.abspath(self.workspace) if action == "label" else None
+        # The folder the label would really land on (junctions, short names resolved).
+        return resolve(self.workspace) if action == "label" else None
 
     def decline_workspace_label(self) -> None:
         """The user said no: refuse commands for the rest of this sandbox's life."""
+        from agent.safety.win_integrity import resolve
+
         self._workspace_prepared = True
         self._workspace_problem = (
-            f"Windows sandbox: the permission change for {os.path.abspath(self.workspace)} "
+            f"Windows sandbox: the permission change for {resolve(self.workspace)} "
             'was declined, so commands do not run. Use sandbox mode "local", or set '
             "safety.sandbox.windows.workspace to a folder you agree to."
         )

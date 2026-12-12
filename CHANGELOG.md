@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **`windows` sandbox: other names of a protected folder** — the workspace was
+  compared with the protected folders as text. A junction, a link, a `subst`
+  drive or an 8.3 short name (`C:\Users\JOHNDO~1`) of the home folder passed
+  that check; with `windows.allow_existing_workspace` it could then be labelled.
+  Paths (the workspace and the protected folders) are now resolved first, the
+  label is set on — and the question names — the resolved folder.
+- **`windows` sandbox: existing folders inside system folders** — an existing
+  folder with files inside `Windows`, `Program Files`, `ProgramData` or
+  `AppData` (for example `AppData\Local\Programs`) is never labelled, also not
+  with `windows.allow_existing_workspace`. New or empty folders there and
+  folders below `%TEMP%` are fine.
+- A failing workspace check before the question no longer lets the command
+  go on to mark the folder unasked.
+
+### Fixed
+- **`windows` sandbox: workspace of an older aar** — a dedicated workspace with
+  files that aar ≤ 0.5.3 had labelled was refused by 0.5.4 (not in the new
+  record). A folder that already carries its own Low label is now used as it
+  is — nothing changes, no question — and recorded. The refusal for a folder
+  with files names `windows.allow_existing_workspace`.
+
+### Changed
+- Docs: transports that approve automatically (`--approval auto`, ACP without
+  a connected client) also answer the `windows_sandbox_folder` question with
+  yes.
+
 ---
 
 ## [0.5.4] - 2026-12-12
