@@ -133,6 +133,33 @@ POWERSHELL_DENIED_COMMAND_PATTERNS: tuple[str, ...] = (
     # Wiping event logs (the Windows ``history -c``)
     r"(?<![\w-])(?:clear-eventlog|remove-eventlog)(?![\w-])",
     r"(?<![\w-])wevtutil(?:\.exe)?\s+(?:cl|clear-log)(?![\w-])",
+    # Permissions: a Low integrity label anywhere (every Low-integrity process may
+    # then write there; it spreads to everything inside) ...
+    r"(?<![\w-])icacls(?:\.exe)?(?![\w-])[^\n;|&]*\s/setintegritylevel(?![\w-])",
+    # ... and owner / access changes on a profile, system folder or drive root
+    r"(?<![\w-])(?:icacls|cacls|xcacls)(?:\.exe)?(?![\w-])(?="
+    + _STATEMENT
+    # icacls switches that change something; cacls' /G /P /R /D (grant, replace, revoke, deny)
+    + r"\s/(?:grant|deny|remove|reset|setowner|inheritance|restore|substitute|g|p|r|d)"
+    + r"(?![\w-]))(?="
+    + _STATEMENT
+    + _PS_CRITICAL_PATH
+    + r")",
+    r"(?<![\w-])takeown(?:\.exe)?(?![\w-])(?=" + _STATEMENT + _PS_CRITICAL_PATH + r")",
+    r"(?<![\w-])set-acl(?![\w-])(?=" + _STATEMENT + _PS_CRITICAL_PATH + r")",
+    # Administrator rights: Start-Process -Verb RunAs, runas.exe, Windows sudo
+    r"(?<![\w-])-v(?:e(?:r(?:b)?)?)?(?:\s+|\s*:\s*)" + _Q + r"?runas(?![\w-])",
+    r"(?<![\w-])runas(?:\.exe)?\s+/",
+    r"(?:^|[;|&({]\s*)sudo(?:\.exe)?\s",
+    # Machine-wide registry writes (HKLM: policies, services, installer settings)
+    r"(?<![\w-])reg(?:\.exe)?\s+(?:add|delete|copy|restore|load|unload)(?="
+    + _STATEMENT
+    + r"(?:hklm|hkey_local_machine)(?![\w-]))",
+    r"(?<![\w-])reg(?:\.exe)?\s+import(?![\w-])",
+    r"(?<![\w-])(?:set-itemproperty|sp|new-itemproperty|remove-itemproperty|rp|set-item|si"
+    r"|new-item|ni|rename-itemproperty|rnp)(?![\w-])(?="
+    + _STATEMENT
+    + r"(?:registry::)?(?:hklm:|hkey_local_machine))",
 )
 
 # Tools whose ``command`` is PowerShell: they get ``denied_powershell_patterns``
