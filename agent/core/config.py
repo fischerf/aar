@@ -393,12 +393,23 @@ class LinuxSandboxConfig(BaseModel):
 
 
 class WindowsSandboxConfig(BaseModel):
-    """Windows Job Object (memory/process limits) + Low Integrity Level."""
+    """Windows Job Object (memory/process limits) + Low Integrity Level.
 
-    workspace: str | None = None  # None → cwd at runtime
+    With ``use_low_integrity`` the workspace folder gets a Low integrity label
+    that spreads to everything inside it.  aar only does that for a new/empty
+    folder (or one it marked before), never for system or personal folders
+    such as the home folder — use a dedicated ``workspace``.
+    """
+
+    workspace: str | None = None  # None → cwd at runtime; must be new/empty (see above)
     max_memory_mb: int = 512
     max_processes: int = 10
     use_low_integrity: bool = True
+    # Also mark an existing, non-empty workspace (still never system/personal folders).
+    allow_existing_workspace: bool = False
+    # Ask the user before a folder is marked the first time (approval prompt /
+    # ACP permission card). Without an approval callback the answer is "no".
+    confirm_workspace_label: bool = True
     # None → agent.safety.sandbox.DEFAULT_ALLOWED_ENV_VARS
     allowed_env_vars: list[str] | None = None
 
@@ -480,9 +491,10 @@ class SandboxConfig(BaseModel):
     Modes:
       local   — no isolation (default, trusted dev)
       linux   — Linux Landlock, write-restricted to workspace (+ ulimit memory cap)
-      windows — Windows Job Object + Low Integrity Level
+      windows — Windows Job Object + Low Integrity Level (needs its own folder)
       wsl     — dedicated WSL2 distro
-      auto    — picks linux (Linux), windows (Windows), local (other)
+      auto    — picks linux (Linux), local (Windows and other); ``windows``
+                changes folder permissions and is never chosen implicitly
     """
 
     mode: str = "local"

@@ -1430,12 +1430,34 @@ class TestWindowsSubprocessSandbox:
         result = sb._assign_job_object(os.getpid())
         assert result is None
 
-    def test_stamp_workspace_integrity_is_idempotent(self, tmp_path):
-        """_stamp_workspace_integrity() should not raise and only run once."""
+    def test_no_workspace_label_without_low_integrity(self, tmp_path, monkeypatch):
+        """Without Low integrity the workspace is never touched (no icacls)."""
+        import agent.safety.win_integrity as wi
+
+        monkeypatch.setattr(wi, "prepare_workspace", lambda *a, **k: pytest.fail("stamped"))
         sb = WindowsSubprocessSandbox(workspace=str(tmp_path), use_low_integrity=False)
-        sb._stamp_workspace_integrity()
-        sb._stamp_workspace_integrity()  # second call is a no-op
-        assert sb._workspace_stamped is True
+        assert sb._prepare_workspace() is None
+
+    def test_refused_workspace_blocks_commands(self, tmp_path, monkeypatch):
+        """A refused workspace turns every command into an explained failure."""
+        import agent.safety.sandbox as sbmod
+        import agent.safety.win_integrity as wi
+
+        calls = []
+
+        def refuse(path, **kw):
+            calls.append(path)
+            return "Windows sandbox: not changing the permissions of X"
+
+        monkeypatch.setattr(sbmod, "_IS_WINDOWS", True)
+        monkeypatch.setattr(wi, "prepare_workspace", refuse)
+        sb = WindowsSubprocessSandbox(workspace=str(tmp_path), use_low_integrity=True)
+        r1 = asyncio.run(sb.execute("echo hi"))
+        r2 = asyncio.run(sb.execute_program(["whoami"]))
+        assert r1.exit_code == r2.exit_code == 1
+        assert "not changing the permissions" in r1.stderr
+        assert "not changing the permissions" in r2.stderr
+        assert calls == [str(tmp_path)], "checked once per sandbox"
 
     @needs_bash
     @pytest.mark.asyncio
@@ -1650,7 +1672,7 @@ class TestWindowsLowIntegrityLive:
         Needs no bash: it proves the helper branch the bash tool uses.
         """
         sb = WindowsSubprocessSandbox(workspace=str(tmp_path))
-        sb._stamp_workspace_integrity()
+        assert sb._prepare_workspace() is None
         code = (
             "import subprocess\n"
             "print(subprocess.run(['whoami', '/groups', '/fo', 'csv'],"

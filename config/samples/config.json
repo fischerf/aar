@@ -385,6 +385,8 @@
         "max_memory_mb": 512,
         "max_processes": 10,
         "use_low_integrity": true,
+        "allow_existing_workspace": false,
+        "confirm_workspace_label": true,
         "allowed_env_vars": null
       },
       "wsl": {

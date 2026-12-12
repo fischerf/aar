@@ -185,9 +185,12 @@ helper PID to it:
 
 > **Security note — permanent `icacls` stamp:** The workspace is stamped
 > Low-IL-writable via `icacls` once and **never reverted** — the label persists
-> after Aar exits, after reboots, and across uninstalls. Any future Low-IL
-> process on the system can write to that directory indefinitely. To undo this
-> manually: `icacls <workspace> /setintegritylevel Medium`.
+> after Aar exits, after reboots, and across uninstalls, and it is inherited by
+> everything inside the folder. Any future Low-IL process on the system can
+> write there indefinitely. aar therefore only stamps a new/empty folder (or one
+> it recorded before) and never a system or personal folder such as the home
+> folder — see [safety.md](safety.md#the-workspace-folder-of-windows-mode).
+> `aar sandbox repair [folder]` removes a stamp again.
 
 **Protects against:** a rogue command writing to your user profile, SSH keys,
 `Program Files`, or the registry.  Memory/process limits keep runaway fork
@@ -265,10 +268,15 @@ host" — not for "I want the agent to be unable to touch my SSH key".
 ```
   mode == "auto"
       |
-      +-- os.name == "nt"               --> windows
+      +-- os.name == "nt"               --> local
       +-- sys.platform.startswith("linux")  --> linux
       +-- otherwise (macOS, BSD, ...)   --> local
 ```
+
+On Windows `auto` deliberately does **not** pick `windows`: that mode changes
+the integrity label of its workspace folder, which must be a dedicated folder —
+an implicit choice ran it in whatever folder aar was started in (often the home
+folder). Choose `windows` explicitly together with a `workspace`.
 
 On macOS there is currently no OS-level sandbox (Landlock is Linux-only,
 Apple's sandbox API is not wired up). `auto` falls back to `local`.
@@ -284,10 +292,11 @@ Apple's sandbox API is not wired up). `auto` falls back to `local`.
 | `wsl` | 🥉 3 — distro isolation only | **no** (`/mnt/` exposes host, runs as root) | no | no | no | `wsl -d aar-sandbox` dedicated distro | ⚠️ only for clean env, not security |
 | `local` | ❌ 4 — no sandbox | no | no | no | no | WSL interop bash (default distro) or native PowerShell | ❌ no |
 
-> **New to Aar? Use `auto` mode** (which maps to `windows` on Windows and
-> `linux` on Linux). It gives the strongest OS-enforced isolation available on
-> your platform with no extra setup. Set `"sandbox": "auto"` in your
-> `config.json`.
+> **New to Aar?** On Linux use `auto` (maps to `linux`). On Windows, `auto`
+> maps to `local`; for write isolation choose `windows` explicitly **and** set
+> `windows.workspace` to a new folder of its own, e.g.
+> `{"mode": "windows", "windows": {"workspace": "C:/Users/you/aar-sandbox"}}`.
+> Never point it at your home folder or another folder with your files.
 
 **None of the current modes restrict outbound network access.**
 
@@ -328,7 +337,7 @@ because the agent runs as root with full `/mnt/` access.
 |---|---|
 | Trusted local dev, want the agent to act like you | `local` |
 | Linux server / CI, want write isolation | `linux` (or `auto`) |
-| Windows workstation, want write isolation + resource caps | `windows` (or `auto`) |
+| Windows workstation, want write isolation + resource caps | `windows` with its own `workspace` folder |
 | Windows, need disposable multi-language execution environment | `wsl` |
 | macOS | `local` — no OS-level sandbox available |
 
@@ -343,8 +352,9 @@ because the agent runs as root with full `/mnt/` access.
     prefix (`aar_sandbox_*.py`). A concurrent Medium-IL process could overwrite
     it before execution — **TOCTOU race / potential privilege escalation**.
   - The `icacls` workspace stamp is **permanent on disk and never reverted** on
-    exit. Any future Low-IL process can write to that directory until manually
-    undone with `icacls <workspace> /setintegritylevel Medium`.
+    exit. Any future Low-IL process can write to that directory until undone
+    with `aar sandbox repair <workspace>`. That is why only a new/empty folder
+    (or one aar recorded) is stamped, never a system or personal folder.
   - Low IL only restricts Windows-host writes. **WSL-internal paths** inside the
     user's default distro (e.g. `~/.ssh` inside WSL) remain fully writable.
   - If the helper process cannot be started at all, commands run under the
@@ -417,7 +427,8 @@ The policy engine uses the sandbox mode to decide which applies:
 > you in the loop when the OS cannot enforce the boundary for you.
 >
 > If you want shell commands to run without approval prompts *and* be
-> restricted to your workspace, use `windows` (or `auto`) mode on Windows, or
+> restricted to your workspace, use `windows` mode (with its own `workspace`
+> folder) on Windows, or
 > `linux` (or `auto`) mode on Linux.
 
 ### Limitation: `allowed_paths` is Windows-path-aware, WSL paths are not checked
