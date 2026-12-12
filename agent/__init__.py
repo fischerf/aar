@@ -19,7 +19,7 @@ from agent.core.events import (
 from agent.core.session import Session
 from agent.core.state import AgentState
 
-__version__ = "0.5.4"
+__version__ = "0.5.5"
 
 __all__ = [
     "Agent",

@@ -423,18 +423,33 @@ change:
 - **never** a drive root, `Windows`, `Program Files`, `ProgramData`, `Users`,
   your profile folder or its known folders (Desktop, Documents, Downloads,
   Pictures, Music, Videos, AppData, OneDrive, …, including redirected ones),
-  `%TEMP%`, or any parent of these;
+  `%TEMP%`, or any parent of these. Paths are resolved first, so a junction,
+  a link, a `subst` drive or a short name (`C:\Users\JOHNDO~1`) of such a
+  folder is refused as well;
+- **never** an existing folder with files inside `Windows`, `Program Files`,
+  `ProgramData` or `AppData` (programs and their data, e.g.
+  `AppData\Local\Programs`) — a new or empty folder there and folders below
+  `%TEMP%` are fine;
 - a folder that does **not exist yet or is empty** — aar creates it, labels it
   and records it in `~/.aar/windows_sandbox_folders.json`;
 - a folder aar recorded before (it is not labelled a second time);
+- a folder that already carries its own Low label — the workspace of an older
+  aar: it is used as it is (nothing changes, no question) and recorded;
 - an existing folder with files only with `"allow_existing_workspace": true`.
 
 Before a folder is marked the **first time**, aar asks — also when commands
-need no approval otherwise: a `windows_sandbox_folder` approval with the folder
-and what the change means (terminal prompt, or a permission card over ACP).
-"No" stops the commands of this run; without an approval callback (headless
-runs) the answer is "no". `"confirm_workspace_label": false` skips the question
-for automated setups. Folders aar marked before are not asked again.
+need no approval otherwise: a `windows_sandbox_folder` approval with the
+(resolved) folder and what the change means (terminal prompt, or a permission
+card over ACP). "No" stops the commands of this run; without an approval
+callback (headless runs) the answer is "no". `"confirm_workspace_label": false`
+skips the question for automated setups. Folders aar marked before are not
+asked again.
+
+> The question goes through the same approval channel as every tool call. A
+> transport that approves automatically — `aar serve --approval auto`,
+> `aar acp --http --approval auto`, or ACP stdio without a connected client —
+> answers it with "yes" too. Only a new or empty folder (or one you allowed
+> with `allow_existing_workspace`) can be marked that way.
 
 Otherwise commands are refused with an explanation instead of running. Without
 `workspace` the current directory is used — usually *not* a valid choice, so set
@@ -833,7 +848,7 @@ an isolating sandbox mode, if you need a real limit.
 | `max_memory_mb` | `int` | `512` | Working-set limit via Job Object |
 | `max_processes` | `int` | `10` | Max active child processes — Job Object |
 | `use_low_integrity` | `bool` | `True` | Run subprocess at Windows Low Integrity level |
-| `allow_existing_workspace` | `bool` | `False` | Also stamp an existing folder with files (never system/personal folders) |
+| `allow_existing_workspace` | `bool` | `False` | Also stamp an existing folder with files (never system/personal folders, nor folders inside `Windows`, `Program Files`, `ProgramData`, `AppData`) |
 | `confirm_workspace_label` | `bool` | `True` | Ask (`windows_sandbox_folder` approval) before a folder is stamped the first time |
 
 **`WslSandboxConfig`:**
