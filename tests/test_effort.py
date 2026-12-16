@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from agent.core.config import ProviderConfig
-from agent.core.effort import effort_command
+from agent.core.effort import EffortSupport, effort_choices, effort_command, lookup_effort
 from agent.providers.base import ReasoningLevels
 from agent.providers.ollama import OllamaProvider, _levels_from_show
 
@@ -204,3 +205,34 @@ def test_reasoning_levels_is_not_forwarded_to_apis():
     from agent.providers.base import FRAMEWORK_EXTRA_KEYS
 
     assert "reasoning_levels" in FRAMEWORK_EXTRA_KEYS
+
+
+class TestLookupWithoutAgent:
+    """What ACP uses: levels of a config, no running agent."""
+
+    @pytest.mark.asyncio
+    async def test_unsupported_provider_is_not_created(self, monkeypatch):
+        from agent.providers.generic import GenericProvider
+
+        monkeypatch.setattr(GenericProvider, "__init__", MagicMock(side_effect=AssertionError))
+        support = await lookup_effort(ProviderConfig(name="generic", model="m"))
+        assert support == EffortSupport(supported=False)
+
+    @pytest.mark.asyncio
+    async def test_slow_server_means_unknown(self, monkeypatch):
+        async def hang(self):
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr(OllamaProvider, "reasoning_levels", hang)
+        support = await lookup_effort(ProviderConfig(name="ollama", model="m"), timeout=0.01)
+        assert support == EffortSupport(supported=True, levels=None)
+
+    def test_choices(self):
+        cfg = ProviderConfig(name="ollama", model="m", extra={"reasoning_effort": "High"})
+        known = EffortSupport(True, ReasoningLevels(levels=["low", "high"]))
+        assert effort_choices(cfg, known, ["xhigh"]) == ["low", "high"]
+        assert effort_choices(cfg, EffortSupport(True), ["xhigh", "high"]) == ["xhigh", "high"]
+        assert effort_choices(cfg, EffortSupport(True, ReasoningLevels(levels=[]))) == []
+        assert effort_choices(cfg, EffortSupport(False)) == []
+        plain = ProviderConfig(name="openai", model="m")
+        assert effort_choices(plain, EffortSupport(True)) == []

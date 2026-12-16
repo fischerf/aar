@@ -36,19 +36,23 @@ PROVIDER_REGISTRY: dict[str, str] = {
 }
 
 
-def _create_provider(config: ProviderConfig) -> Provider:
-    """Instantiate the appropriate provider from config."""
-    class_path = PROVIDER_REGISTRY.get(config.name)
+def provider_class(name: str) -> type[Provider]:
+    """The provider class registered as *name* (imported on demand)."""
+    class_path = PROVIDER_REGISTRY.get(name)
     if not class_path:
         available = ", ".join(sorted(PROVIDER_REGISTRY))
-        raise ValueError(f"Unknown provider: '{config.name}'. Available: {available}")
+        raise ValueError(f"Unknown provider: '{name}'. Available: {available}")
 
     module_path, class_name = class_path.rsplit(".", 1)
     import importlib
 
     module = importlib.import_module(module_path)
-    cls = getattr(module, class_name)
-    return cls(config)
+    return getattr(module, class_name)
+
+
+def _create_provider(config: ProviderConfig) -> Provider:
+    """Instantiate the appropriate provider from config."""
+    return provider_class(config.name)(config)
 
 
 async def _safe_async_callback(cb: Callable[[Event], Any], event: Event) -> None:

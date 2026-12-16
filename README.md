@@ -191,7 +191,7 @@ Thinking models can reason more or less deeply. Set a default level per profile 
 }
 ```
 
-and change it during a session with `/effort` in `chat`, `tui` and `tui --fixed`:
+and change it during a session with `/effort` in `chat`, `tui`, `tui --fixed` and ACP editors:
 
 ```
 > /effort
@@ -206,8 +206,8 @@ Levels differ per model. For Ollama they come from the model itself (Qwen4 `off 
 OpenAI-compatible providers the level is sent as `reasoning_effort`; declare the model's levels in
 `extra.reasoning_levels` to have `/effort` check them.
 
-Through `aar acp`, compatible editors also show a per-session **Reasoning effort** selector for
-Ollama profiles. Changes apply to the next prompt without modifying the configuration file.
+Through `aar acp`, compatible editors also show a per-session **Reasoning effort** selector with
+the model's levels ([details](docs/acp.md#reasoning-effort)). Changes apply to the next prompt without modifying the configuration file.
 
 See [Providers — Ollama](docs/providers.md#ollama) for additional Ollama options.
 

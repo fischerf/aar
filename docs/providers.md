@@ -48,7 +48,7 @@ Switching is instant — the next turn uses the new provider. Conversation histo
 
 ### Reasoning effort: `/effort`
 
-The same transports have `/effort` to show or change the active model's reasoning effort for
+The same transports and ACP editors have `/effort` to show or change the active model's reasoning effort for
 the rest of the session:
 
 | Command | Effect |
@@ -272,10 +272,9 @@ ProviderConfig(
 
 Which levels a model has, and its default, comes from Ollama (`/api/show`); `/effort` lists them.
 
-When using `aar acp`, Ollama profiles that set `reasoning_effort` (and every `qwen3.8` profile)
-show a per-session **Reasoning effort** selector in the editor, with the fixed choices `xhigh`,
-`medium` and `low`. Changing it affects the next prompt and does not modify the configuration
-file.
+When using `aar acp`, the editor also shows a per-session **Reasoning effort** selector with these
+levels (see [ACP — reasoning effort](acp.md#reasoning-effort)). Changing it affects the next
+prompt and does not modify the configuration file.
 
 Enable vision for models with a vision encoder (see [Multimodal input](development.md#multimodal-input-images-audio-video)):
 

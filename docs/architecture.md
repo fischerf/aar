@@ -427,10 +427,10 @@ All transports share the same `AgentConfig` schema. Transport-specific behavior 
 ### ACP session configuration
 
 The stdio ACP transport advertises ordered `configOptions` from
-`transports/acp/common.py`. The reasoning control (shown for Ollama profiles that set
-`reasoning_effort` and for every `qwen3.8` profile) uses ACP's standard `category="thought_level"`
-and offers the fixed choices `xhigh`, `medium`, and `low`. The terminal transports use `/effort`
-instead, which reads the levels of the active model.
+`transports/acp/common.py`. The reasoning control uses ACP's standard `category="thought_level"`
+and offers the levels of the active model. It shares `agent/core/effort.py` with `/effort`, which
+ACP has too: ACP keeps configs rather than agents per session, so it calls `lookup_effort()` and
+`change_effort()` where the terminal transports call `effort_command()`.
 
 When the client calls `session/set_config_option`, `AarAcpAgent` creates a copied
 `ProviderConfig` with the selected value in `extra.reasoning_effort` and stores it in
@@ -442,8 +442,8 @@ Forked in-memory sessions inherit the source session's configuration.
 flowchart TD
     Client[ACP editor selector] --> SetOption[session/set_config_option]
     SetOption --> SessionConfig[Per-session AgentConfig copy]
-    SessionConfig --> Provider[OllamaProvider]
-    Provider --> Request[api/chat think = effort level]
+    SessionConfig --> Provider[Provider, e.g. OllamaProvider]
+    Provider --> Request[effort level, e.g. api/chat think]
     Request --> Events[ReasoningBlock or reasoning_delta]
     Events --> Client
 ```

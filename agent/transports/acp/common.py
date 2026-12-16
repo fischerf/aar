@@ -8,9 +8,11 @@ can import it without pulling in the other transport's heavy machinery.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import Any
 
 from agent.core.config import AgentConfig, load_config
+from agent.core.effort import EffortSupport, effort_choices
 from agent.core.events import CompactionEvent, ToolCall
 from agent.core.state import AgentState
 from agent.safety.permissions import ApprovalResult
@@ -359,6 +361,14 @@ def _available_commands(
             description="Show active provider or switch: /model <key> or /model <provider/model>",
         ),
         AvailableCommand(
+            name="effort",
+            description=(
+                "Show the model's reasoning-effort levels or switch: "
+                "/effort <level>, /effort default"
+            ),
+            input=UnstructuredCommandInput(hint="optional: level, or default"),
+        ),
+        AvailableCommand(
             name="status",
             description="Show current session info: model, provider, step count, and session ID",
         ),
@@ -546,16 +556,49 @@ def _build_mode_state(safety_cfg: Any, current_mode_id: str | None = None) -> An
     )
 
 
-_OLLAMA_REASONING_EFFORTS = ("xhigh", "medium", "low")
+# Display names of the usual effort levels; others are shown as they are.
+_EFFORT_NAMES = {
+    "off": "Off",
+    "on": "On",
+    "none": "None",
+    "minimal": "Minimal",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "xhigh": "Extra high",
+    "max": "Maximum",
+}
 
 
-def _supports_reasoning_effort(provider_cfg: Any) -> bool:
-    """Return whether *provider_cfg* supports Qwen3.8 reasoning effort levels."""
-    if provider_cfg is None or getattr(provider_cfg, "name", "") != "ollama":
-        return False
-    model = str(getattr(provider_cfg, "model", "")).lower()
-    extra = getattr(provider_cfg, "extra", {})
-    return model.startswith("qwen3.8") or "reasoning_effort" in extra
+def _effort_option(provider_cfg: Any, support: EffortSupport, known: Iterable[str]) -> Any | None:
+    """The reasoning-effort select, or ``None`` when the model has no levels to offer."""
+    from acp.schema import SessionConfigOptionSelect, SessionConfigSelectOption
+
+    choices = effort_choices(provider_cfg, support, known)
+    if not choices:
+        return None
+
+    def display(level: str) -> str:
+        return _EFFORT_NAMES.get(level.lower(), level)
+
+    current = str(provider_cfg.extra.get("reasoning_effort") or "default").lower()
+    default = support.levels.default if support.levels is not None else None
+    return SessionConfigOptionSelect(
+        id="reasoning_effort",
+        name="Reasoning effort",
+        type="select",
+        category="thought_level",
+        description="How much the model thinks before it answers.",
+        current_value=next((c for c in choices if c.lower() == current), "default"),
+        options=[
+            SessionConfigSelectOption(
+                value="default",
+                name=f"Default ({display(default)})" if default else "Default",
+                description="The model's own default.",
+            ),
+            *(SessionConfigSelectOption(value=c, name=display(c)) for c in choices),
+        ],
+    )
 
 
 def _build_config_options(
@@ -563,6 +606,8 @@ def _build_config_options(
     provider_cfg: Any = None,
     current_mode_id: str | None = None,
     providers: dict | None = None,
+    effort: EffortSupport | None = None,
+    known_efforts: Iterable[str] = (),
 ) -> list[Any]:
     """Build the ``configOptions`` list for session setup and ``set_config_option`` responses.
 
@@ -570,7 +615,9 @@ def _build_config_options(
 
     1. **Model** select  (``category="model"``) — all named providers from ``providers``
        dict, plus the active model.  Editors show these in the model picker.
-    2. **Reasoning effort** select (``category="thought_level"``) for Ollama Qwen3.8.
+    2. **Reasoning effort** select (``category="thought_level"``) with the levels of
+       the active model from *effort* (left out when it has none); *known_efforts*
+       are offered when the model's levels are unknown.
     3. **Mode** select   (``category="mode"``)  — ``auto`` / ``review`` / ``read-only``.
 
     Clients that support ``configOptions`` SHOULD use these and ignore the
@@ -644,39 +691,11 @@ def _build_config_options(
             )
         )
 
-    # 2. Qwen3.8 reasoning effort (ACP's standard thought-level category).
-    if _supports_reasoning_effort(provider_cfg):
-        extra = getattr(provider_cfg, "extra", {})
-        current_effort = str(extra.get("reasoning_effort", "xhigh"))
-        if current_effort not in _OLLAMA_REASONING_EFFORTS:
-            current_effort = "xhigh"
-        opts.append(
-            SessionConfigOptionSelect(
-                id="reasoning_effort",
-                name="Reasoning effort",
-                type="select",
-                category="thought_level",
-                description="Controls Qwen3.8 reasoning depth, speed, and cost.",
-                current_value=current_effort,
-                options=[
-                    SessionConfigSelectOption(
-                        value="xhigh",
-                        name="Extra high",
-                        description="Maximum reasoning depth for complex tasks.",
-                    ),
-                    SessionConfigSelectOption(
-                        value="medium",
-                        name="Medium",
-                        description="Balance reasoning accuracy and speed.",
-                    ),
-                    SessionConfigSelectOption(
-                        value="low",
-                        name="Low",
-                        description="Prefer speed and lower cost.",
-                    ),
-                ],
-            )
-        )
+    # 2. Reasoning effort (ACP's standard thought-level category).
+    if provider_cfg is not None and effort is not None:
+        effort_option = _effort_option(provider_cfg, effort, known_efforts)
+        if effort_option is not None:
+            opts.append(effort_option)
 
     # 3. Mode picker (category="mode", type="select").
     current_mode = _derive_mode_id(safety_cfg, current_mode_id)
