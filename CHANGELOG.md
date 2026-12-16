@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`/effort` over ACP** — editors such as Zed list `/effort` with the other slash
+  commands. It shows or changes the model's reasoning effort for the session, as in
+  `chat` and the TUIs. See [docs/acp.md](docs/acp.md#reasoning-effort).
+
+### Changed
+- **ACP reasoning-effort selector shows the model's real levels** — it was limited to
+  Ollama profiles and always offered `xhigh`, `medium` and `low`. It now appears for
+  every model with effort levels, including OpenAI-compatible profiles that set
+  `reasoning_effort` or `reasoning_levels`, lists the levels of the active model and
+  has a *Default* entry. See [docs/acp.md](docs/acp.md#reasoning-effort).
+
+### Fixed
+- **ACP selectors after a slash command** — `/model <name>` left the editor's model
+  selector on the old model; the options are now sent again after the switch.
+
 ---
 
 ## [0.5.5] - 2026-12-12
