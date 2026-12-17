@@ -236,7 +236,47 @@ class TestParseMultimodalInput:
         monkeypatch.chdir(tmp_path)
         result = parse_multimodal_input("Look at @nonexistent.png")
         assert isinstance(result, str)
+        assert result.startswith("Look at @nonexistent.png\n")
         assert "Attachment errors" in result
+
+    @pytest.mark.parametrize(
+        "prompt",
+        [
+            "Mail reader-join@local.edu to join reader@local.edu.\n",
+            "alice@example.com, bob.b+x@example.co.uk; <carol@example.org>",
+            "git clone git@github.com:foo/bar.git",
+            "open https://user:pw@host.example.com/x.html",
+            "relay *@example.com and <user>@example.com and ${user}@example.com",
+            "  @app.route('/a.b') and @pytest.mark.skip  ",
+            "npm i @types/node.js, then set mydomain to @example.com",
+            "read @~no-such-user-x/a.txt",
+            "blob @" + "a" * 5000 + ".b",
+        ],
+    )
+    def test_other_uses_of_at_stay_as_typed(self, prompt: str, tmp_path: Path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        assert parse_multimodal_input(prompt) == prompt
+
+    def test_address_whose_domain_is_a_file_name(self, tmp_path: Path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "local.edu").write_text("x")
+        assert parse_multimodal_input("ask reader@local.edu") == "ask reader@local.edu"
+
+    def test_attachment_next_to_an_address(self, tmp_path: Path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "notes.txt").write_text("hello")
+        result = parse_multimodal_input("Send @notes.txt to alice@example.com, not @missing.txt")
+        assert isinstance(result, list)
+        assert "hello" in result[0].text
+        assert result[-1].text == "Send  to alice@example.com, not @missing.txt"
+
+    @pytest.mark.parametrize("before", ["", "see ", "(", '"', "`", "a.png,", "file:", "看看"])
+    def test_what_may_precede_an_attachment(self, before: str, tmp_path: Path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        result = parse_multimodal_input(f"{before}@photo.png")
+        assert isinstance(result, list)
+        assert isinstance(result[0], ImageURLBlock)
 
     def test_video_attachment_returns_error(self, tmp_path: Path, monkeypatch):
         monkeypatch.chdir(tmp_path)

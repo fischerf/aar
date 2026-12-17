@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **ACP selectors after a slash command** — `/model <name>` left the editor's model
   selector on the old model; the options are now sent again after the switch.
+- **Email addresses in a prompt** — `aar run`, `chat` and the TUIs took
+  `user@example.com` (also `git@host:repo.git`, `@app.route`, `@types/node.js`)
+  for an `@file` attachment and cut it out of the prompt. Now only the reference
+  to a file that was attached is removed; all other text stays as typed. An
+  over-long `@…` or an unknown `@~user/…` no longer ends the command with an
+  error. See [docs/development.md](docs/development.md#cli--tui--file-syntax).
 
 ---
 

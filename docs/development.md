@@ -48,6 +48,11 @@ Supported file types:
 - **Audio**: `.wav`, `.mp3`, `.ogg`, `.flac`, `.m4a`
 - **Video**: `.mp4`, `.webm`, `.mov` *(prepared — raises an error until provider support is added)*
 
+Other text files are attached as text. Only a reference to an existing file is taken out of the
+prompt: email addresses (`user@example.com`), decorators (`@app.route`), package names
+(`@types/node.js`) and files that do not exist stay as typed. For a missing image, audio or video
+file aar adds an `[Attachment errors: …]` line.
+
 Files are read, base-64 encoded, and sent as typed content blocks. Media blocks are placed **before** text in the content list for optimal model performance (recommended by Gemma 4 docs).
 
 ### Programmatic API
