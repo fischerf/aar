@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.5.6] - 2026-12-17
+
 ### Added
 - **`/effort` over ACP** — editors such as Zed list `/effort` with the other slash
   commands. It shows or changes the model's reasoning effort for the session, as in
