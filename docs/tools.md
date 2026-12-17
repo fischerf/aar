@@ -78,6 +78,13 @@ sandbox when one is configured.
 
 **Side effects:** EXECUTE
 
+Commands run with `bash -c`. On Linux and macOS without bash, `/bin/sh` is used;
+the system prompt names the shell.
+
+A command that reaches its timeout is stopped with everything it started. The
+result is `Error: command timed out after Ns`, followed by the end of the output
+it made until then (up to 10,000 characters).
+
 On Windows `bash -c` needs WSL (or Git Bash). On a Windows PC that has
 neither, `powershell` is registered in its place (see below), so a config
 written for a WSL machine still gets a working shell.

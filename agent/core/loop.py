@@ -517,18 +517,20 @@ async def run_loop(
                     ),
                 )
 
+            reasoning = "".join(rb.content for rb in response.reasoning)
             if stop == StopReason.MAX_TOKENS and guardrails.should_continue_after_max_tokens(
                 session
             ):
                 append_internal_user_message(
                     session,
                     on_event,
-                    guardrails.max_tokens_followup(),
+                    guardrails.max_tokens_followup(
+                        reasoning_only=bool(reasoning.strip()) and not response.content.strip()
+                    ),
                     reason="max_tokens_recovery",
                 )
                 continue
 
-            reasoning = "".join(rb.content for rb in response.reasoning)
             if stop == StopReason.END_TURN and guardrails.should_continue_after_premature_end(
                 session, response.content, reasoning
             ):

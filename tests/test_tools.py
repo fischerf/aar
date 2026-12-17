@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 
 import pytest
 
@@ -803,6 +804,24 @@ class TestM1TimeoutClamp:
 
         output = await reg.get("bash").handler(command="sleep 99", timeout=5)
         assert "timed out after 5s" in output
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
+    @pytest.mark.asyncio
+    async def test_timeout_at_the_cap_keeps_output(self):
+        """The longest timeout equals ``command_timeout``: the tool must win, not the outer guard."""
+        from agent.tools.builtin.shell import register_shell_tools
+
+        reg = ToolRegistry()
+        register_shell_tools(reg, hard_cap=1)
+        safety = SafetyConfig(allowed_paths=[], require_approval_for_execute=False)
+        executor = ToolExecutor(reg, ToolConfig(command_timeout=1), safety)
+        call = ToolCall(
+            tool_call_id="t", tool_name="bash", arguments={"command": "echo hi; sleep 30"}
+        )
+        (result,) = await executor.execute([call])
+        assert result.output == (
+            "Error: command timed out after 1s\nOutput before the timeout:\nhi\n"
+        )
 
 
 # ---------------------------------------------------------------------------

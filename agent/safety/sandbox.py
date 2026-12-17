@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -311,6 +312,47 @@ class SandboxResult:
             parts.append("(timed out)")
         return "\n".join(parts) if parts else "(no output)"
 
+    def timeout_report(self, timeout: int) -> str:
+        """Tool result for a timed-out command: the error plus the end of its output.
+
+        The end shows how far the command got, which the model needs to decide
+        whether to wait longer, resume or change the command.
+        """
+        message = f"Error: command timed out after {timeout}s"
+        parts = [self.stdout] if self.stdout else []
+        if self.stderr:
+            parts.append(f"STDERR:\n{self.stderr}")
+        output = "\n".join(parts)
+        if not output:
+            return message
+        omitted = len(output) - _TIMEOUT_OUTPUT_CHARS
+        if omitted > 0:
+            output = f"({omitted} earlier characters omitted) …{output[-_TIMEOUT_OUTPUT_CHARS:]}"
+        return f"{message}\nOutput before the timeout:\n{output}"
+
+
+# How much of a timed-out command's output the model gets to see.
+_TIMEOUT_OUTPUT_CHARS = 10_000
+
+
+def _timed_out_result(stdout: bytes, stderr: bytes) -> SandboxResult:
+    """Result of a command stopped by its timeout, with the output it made until then."""
+    return SandboxResult(
+        stdout=_decode_output(stdout),
+        stderr=_decode_output(stderr),
+        exit_code=-1,
+        timed_out=True,
+    )
+
+
+def posix_shell() -> str:
+    """The shell behind the ``bash`` tool off Windows: bash, or ``/bin/sh`` without one.
+
+    Debian and Ubuntu link ``/bin/sh`` to dash, which rejects the bash syntax
+    that models write for a tool called ``bash``.
+    """
+    return shutil.which("bash") or "/bin/sh"
+
 
 async def _create_subprocess(
     command: str,
@@ -318,7 +360,7 @@ async def _create_subprocess(
     env: dict[str, str] | None,
     **kwargs: Any,
 ) -> asyncio.subprocess.Process:
-    """Create a subprocess using bash on Windows or the system shell on Unix.
+    """Create a subprocess using bash (off Windows see :func:`posix_shell`).
 
     C2 — On POSIX the child is placed in a **new session** so ``proc.pid`` is
     also a process-group id.  ``_kill_tree`` can then signal the whole group,
@@ -339,7 +381,9 @@ async def _create_subprocess(
             **kwargs,
         )
     kwargs.setdefault("start_new_session", True)
-    return await asyncio.create_subprocess_shell(
+    return await asyncio.create_subprocess_exec(
+        posix_shell(),
+        "-c",
         command,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -432,32 +476,36 @@ async def _run_with_timeout(
     *input* is written to the child's stdin (which must be a pipe) and stdin
     is then closed, so the child sees EOF after the payload.
 
-    C2 — The naive ``proc.kill(); await proc.communicate()`` recovery hangs
-    forever whenever the command backgrounded a child: ``kill()`` only signals
-    the shell, and the surviving grandchild still holds the stdout/stderr pipe
-    that ``communicate()`` waits on.  Here the whole process *group* is killed
-    and the follow-up ``communicate()`` is itself bounded by *kill_grace*; if
-    something still holds the pipe we force EOF on the readers and give up on
-    the output rather than blocking the agent.
+    C2 — Killing only the shell would hang whenever the command backgrounded a
+    child: the surviving grandchild still holds the stdout/stderr pipe that
+    ``communicate()`` waits on.  So the whole process *group* is killed, and the
+    same ``communicate()`` — it holds what was read so far — gets *kill_grace*
+    seconds to finish.  If something still holds the pipe we force EOF on the
+    readers rather than blocking the agent.
 
-    Returns ``(stdout, stderr, timed_out)``.
+    When the caller is cancelled the process tree is killed too.
+
+    Returns ``(stdout, stderr, timed_out)``; after a timeout the output is what
+    the command wrote until then.
     """
+    comm = asyncio.ensure_future(proc.communicate(input))
     try:
-        out, err = await asyncio.wait_for(proc.communicate(input), timeout=timeout)
-        return out, err, False
-    except asyncio.TimeoutError:
+        await asyncio.wait({comm}, timeout=timeout)
+        if comm.done():
+            out, err = comm.result()
+            return out, err, False
+
         _kill_tree(proc)
         if on_timeout is not None:
             try:
                 on_timeout()
             except Exception as exc:  # pragma: no cover - defensive
                 logger.debug("on_timeout hook failed: %s", exc)
-        try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=kill_grace)
-        except asyncio.TimeoutError:
+        await asyncio.wait({comm}, timeout=kill_grace)
+        if not comm.done():
             logger.warning(
                 "Command timed out and a surviving child still holds the output pipe "
-                "(pid %s); abandoning its output.",
+                "(pid %s); closing it.",
                 proc.pid,
             )
             for pipe in (proc.stdout, proc.stderr):
@@ -466,8 +514,17 @@ async def _run_with_timeout(
                         pipe.feed_eof()
                     except Exception:  # pragma: no cover - defensive
                         pass
-            out, err = b"", b""
-        return out, err, True
+            await asyncio.wait({comm}, timeout=1.0)
+        if comm.done() and comm.exception() is None:
+            out, err = comm.result()
+            return out or b"", err or b"", True
+        return b"", b"", True
+    except asyncio.CancelledError:
+        _kill_tree(proc)
+        raise
+    finally:
+        if not comm.done():
+            comm.cancel()
 
 
 class _OnceCloser:
@@ -569,7 +626,7 @@ class LocalSandbox(Sandbox):
         proc = await _create_subprocess(command, work_dir, proc_env)
         stdout_bytes, stderr_bytes, timed_out = await _run_with_timeout(proc, timeout)
         if timed_out:
-            return SandboxResult(timed_out=True, exit_code=-1)
+            return _timed_out_result(stdout_bytes, stderr_bytes)
 
         return SandboxResult(
             stdout=stdout_bytes.decode("utf-8", errors="replace") if stdout_bytes else "",
@@ -599,7 +656,7 @@ class LocalSandbox(Sandbox):
             proc, timeout, input=stdin_data
         )
         if timed_out:
-            return SandboxResult(timed_out=True, exit_code=-1)
+            return _timed_out_result(stdout_bytes, stderr_bytes)
         return SandboxResult(
             stdout=_decode_output(stdout_bytes),
             stderr=_decode_output(stderr_bytes),
@@ -808,7 +865,7 @@ class LinuxSandbox(Sandbox):
         proc = await _create_subprocess(wrapped, work_dir, proc_env, **kwargs)
         stdout_bytes, stderr_bytes, timed_out = await _run_with_timeout(proc, timeout)
         if timed_out:
-            return SandboxResult(timed_out=True, exit_code=-1)
+            return _timed_out_result(stdout_bytes, stderr_bytes)
 
         return SandboxResult(
             stdout=stdout_bytes.decode("utf-8", errors="replace") if stdout_bytes else "",
@@ -1115,7 +1172,7 @@ class WindowsSubprocessSandbox(Sandbox):
                 proc, timeout, on_timeout=closer
             )
             if timed_out:
-                return SandboxResult(timed_out=True, exit_code=-1)
+                return _timed_out_result(stdout_bytes, stderr_bytes)
         finally:
             closer()
 
@@ -1157,7 +1214,7 @@ class WindowsSubprocessSandbox(Sandbox):
                     proc, timeout, on_timeout=closer
                 )
                 if timed_out:
-                    return SandboxResult(timed_out=True, exit_code=-1)
+                    return _timed_out_result(stdout_bytes, stderr_bytes)
             finally:
                 closer()
 
@@ -1225,7 +1282,7 @@ class WindowsSubprocessSandbox(Sandbox):
                 proc, timeout, on_timeout=closer, input=stdin_data
             )
             if timed_out:
-                return SandboxResult(timed_out=True, exit_code=-1)
+                return _timed_out_result(stdout_bytes, stderr_bytes)
         finally:
             closer()
 
@@ -1433,7 +1490,7 @@ class WslDistroSandbox(Sandbox):
 
         stdout_bytes, stderr_bytes, timed_out = await _run_with_timeout(proc, timeout)
         if timed_out:
-            return SandboxResult(timed_out=True, exit_code=-1)
+            return _timed_out_result(stdout_bytes, stderr_bytes)
 
         return SandboxResult(
             stdout=stdout_bytes.decode("utf-8", errors="replace") if stdout_bytes else "",
