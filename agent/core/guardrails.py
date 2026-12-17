@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 
@@ -15,6 +16,14 @@ _STATE_KEY = "guardrails"
 _MAX_TOKENS_FOLLOWUP = (
     "Your previous response was truncated by the token limit. "
     "Continue from exactly where you left off. Do not restart or repeat content."
+)
+
+# Cut off while still reasoning: "continue where you left off" would invite the
+# same over-long reasoning again, so ask for the next concrete step instead.
+_MAX_TOKENS_REASONING_FOLLOWUP = (
+    "Your previous response hit the token limit while you were still reasoning, before any "
+    "answer or tool call. Do not start the reasoning over. Take the next concrete step now: "
+    "call a tool (write partial results to a file if the solution is long) or give your answer."
 )
 
 _PREMATURE_END_FOLLOWUP = (
@@ -159,9 +168,12 @@ class LoopGuardrails:
         state["max_tokens_recovery_count"] += 1
         return True
 
-    def max_tokens_followup(self) -> str:
-        """Return the continuation prompt injected after a truncation."""
-        return _MAX_TOKENS_FOLLOWUP
+    def max_tokens_followup(self, reasoning_only: bool = False) -> str:
+        """Return the continuation prompt injected after a truncation.
+
+        *reasoning_only*: the limit cut the response off before any answer text.
+        """
+        return _MAX_TOKENS_REASONING_FOLLOWUP if reasoning_only else _MAX_TOKENS_FOLLOWUP
 
     # ------------------------------------------------------------------
     # Premature end_turn recovery
@@ -383,7 +395,7 @@ def _tool_signature(tool_calls: list[ToolCall]) -> str:
 
     Includes argument *values* so that calling the same tool with different
     arguments (e.g. reading different files) is not treated as a repetition.
-    Values are truncated to keep the signature compact.
+    Long values are shortened to a prefix plus a hash of the whole value.
     """
     parts: list[str] = []
     for tc in tool_calls:
@@ -394,6 +406,12 @@ def _tool_signature(tool_calls: list[ToolCall]) -> str:
 
 
 def _compact(value: object) -> str:
-    """Truncate a value for signature comparison."""
+    """Shorten a value for signature comparison without losing differences.
+
+    The hash covers the whole value: scripts that share their first lines
+    (imports, a heredoc header) but differ further down are not repetitions.
+    """
     s = str(value)
-    return s[:200] if len(s) > 200 else s
+    if len(s) <= 200:
+        return s
+    return f"{s[:200]}#{hashlib.sha256(s.encode('utf-8', 'surrogatepass')).hexdigest()}"

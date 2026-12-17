@@ -104,7 +104,9 @@ def _default_system_prompt(
                 ),
             ]
     else:
-        lines.append("Shell: /bin/sh")
+        from agent.safety.sandbox import posix_shell
+
+        lines.append(f"Shell: {posix_shell()}")
 
     return "\n".join(lines)
 

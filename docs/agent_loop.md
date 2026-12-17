@@ -118,7 +118,8 @@ automatically persisted and restored across session reloads.
 Model stops with stop_reason = "max_tokens"
   └─ recovery_count < max_tokens_recoveries?
        YES → inject continuation prompt + loop again
-             "Continue from exactly where you left off…"
+             "Continue from exactly where you left off…", or, when the limit hit
+             during the reasoning, "Take the next concrete step now…"
        NO  → treat as normal END_TURN, exit loop
 ```
 
@@ -146,8 +147,9 @@ Each step with tool calls:
       YES → emit ErrorEvent, set state = ERROR, return session
 ```
 
-The signature includes argument **values** (truncated at 200 chars) so calling
-the same tool on different files is not counted as repetition.
+The signature includes argument **values** (long ones as a prefix plus a hash of
+the whole value) so calling the same tool on different files, or running scripts
+that only start alike, is not counted as repetition.
 
 ### 3. Budget proximity
 
