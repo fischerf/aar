@@ -51,6 +51,8 @@ def register_shell_tools(
     *hard_cap* clamps whatever the model asks for.  Pass
     ``config.tools.command_timeout`` so the tool never outlives the executor's
     outer guard; ``None`` / ``0`` falls back to ``DEFAULT_TIMEOUT_HARD_CAP``.
+    The tool's own ``timeout_s`` lies a little above it, so a command that uses
+    the whole cap is stopped here, with its output, and not by the outer guard.
     """
     active_sandbox = sandbox if sandbox is not None else LocalSandbox()
     cap = hard_cap or DEFAULT_TIMEOUT_HARD_CAP
@@ -62,7 +64,7 @@ def register_shell_tools(
         timeout = max(1, min(int(timeout), cap))
         result = await active_sandbox.execute(command, timeout=timeout)
         if result.timed_out:
-            return f"Error: command timed out after {timeout}s"
+            return result.timeout_report(timeout)
         return result.output
 
     registry.add(
@@ -99,6 +101,7 @@ def register_shell_tools(
                 "required": ["command"],
             },
             side_effects=[SideEffect.EXECUTE],
+            timeout_s=cap + _ps.TIMEOUT_MARGIN_S,
             handler=bash,
         )
     )

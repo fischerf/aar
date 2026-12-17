@@ -47,6 +47,9 @@ TOOL_NAME = "powershell"
 # Same bound as bash (see ``shell.DEFAULT_TIMEOUT_HARD_CAP``); duplicated to
 # keep this module importable from ``shell``.
 DEFAULT_TIMEOUT_HARD_CAP = 3600
+# The executor's guard for the shell tools lies this far above their own cap,
+# which leaves time to kill the process tree and collect the output.
+TIMEOUT_MARGIN_S = 15
 
 POWERSHELL_FLAGS: tuple[str, ...] = (
     "-NoLogo",
@@ -215,10 +218,10 @@ def register_powershell_tool(
         result = await active_sandbox.execute_program(
             argv, timeout=timeout, stdin_data=encode_script(command)
         )
-        if result.timed_out:
-            return f"Error: command timed out after {timeout}s"
         result.stdout = _normalize_newlines(result.stdout)
         result.stderr = _normalize_newlines(result.stderr)
+        if result.timed_out:
+            return result.timeout_report(timeout)
         return result.output
 
     description, guidelines = _describe(exe, effective_default, cap)
@@ -248,6 +251,7 @@ def register_powershell_tool(
                 "required": ["command"],
             },
             side_effects=[SideEffect.EXECUTE],
+            timeout_s=cap + TIMEOUT_MARGIN_S,
             handler=powershell,
         )
     )

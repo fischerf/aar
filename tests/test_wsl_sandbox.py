@@ -114,8 +114,16 @@ class TestWslDistroSandboxExecute:
         import asyncio
 
         mock_proc = self._make_mock_proc()
-        # First call raises TimeoutError; second call (drain after kill) returns empty
-        mock_proc.communicate = AsyncMock(side_effect=[asyncio.TimeoutError, (b"", b"")])
+        # A MagicMock pid counts as 1: off Windows, killpg would hit init's group.
+        mock_proc.pid = 2**30
+        killed = asyncio.Event()
+        mock_proc.kill = MagicMock(side_effect=killed.set)
+
+        async def communicate(_input=None):
+            await killed.wait()  # like a real process: ends once it is killed
+            return b"partial", b""
+
+        mock_proc.communicate = communicate
 
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
             mock_exec.return_value = mock_proc
@@ -124,6 +132,7 @@ class TestWslDistroSandboxExecute:
 
         assert result.timed_out
         assert result.exit_code == -1
+        assert result.stdout == "partial"
         mock_proc.kill.assert_called_once()
 
     @pytest.mark.asyncio

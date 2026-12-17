@@ -15,6 +15,7 @@ from agent.providers.base import (
     ProviderResponse,
     StreamDelta,
     reasoning_fields_enabled,
+    stream_stop_reason,
 )
 from agent.providers.errors import translate_provider_errors
 
@@ -258,6 +259,7 @@ class OpenAIProvider(Provider):
         # Accumulators for tool call fragments
         tool_acc: dict[int, dict[str, str]] = {}
         stream_usage: dict[str, int] = {}
+        finish_reason = ""
         emitted_tools = False
 
         from agent.providers._thinking import StreamThinkingRouter, stream_reasoning_delta
@@ -310,6 +312,7 @@ class OpenAIProvider(Provider):
             # after finish_reason that would otherwise re-trigger emission. (#6)
             if choice.finish_reason and not emitted_tools:
                 emitted_tools = True
+                finish_reason = choice.finish_reason
                 if router:
                     clean, leftover = router.flush()
                     if clean or leftover:
@@ -356,7 +359,13 @@ class OpenAIProvider(Provider):
                 model=self.config.model,
                 usage=stream_usage,
             )
-        yield StreamDelta(done=True, meta=stream_meta)
+        # Carry a cut-off ("length") or a refusal to the loop; without it the
+        # runner infers END_TURN and the max_tokens recovery never runs.
+        yield StreamDelta(
+            done=True,
+            meta=stream_meta,
+            stop_reason=stream_stop_reason(_map_stop_reason(finish_reason), bool(tool_acc)),
+        )
 
 
 def _build_messages(messages: list[dict[str, Any]], system: str) -> list[dict[str, Any]]:

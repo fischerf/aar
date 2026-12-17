@@ -1242,6 +1242,49 @@ class TestLocalSandbox:
 
     @needs_bash
     @pytest.mark.asyncio
+    async def test_timeout_keeps_output_so_far(self):
+        sb = LocalSandbox()
+        result = await sb.execute("echo one; echo two >&2; sleep 60; echo never", timeout=1)
+        assert result.timed_out
+        assert result.stdout == "one\n"
+        assert result.stderr == "two\n"
+
+    @pytest.mark.skipif(os.name == "nt", reason="setsid: a child outside the process group")
+    @pytest.mark.asyncio
+    async def test_timeout_returns_when_a_child_keeps_the_pipe(self):
+        sb = LocalSandbox()
+        start = time.monotonic()
+        result = await sb.execute("echo early; setsid sleep 20 & sleep 60", timeout=1)
+        assert result.timed_out
+        assert result.stdout in ("early\n", "")  # may be lost, depending on the Python version
+        assert time.monotonic() - start < 10
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+    @pytest.mark.asyncio
+    async def test_cancel_kills_the_command(self, tmp_path):
+        marker = tmp_path / "survived"
+        task = asyncio.create_task(LocalSandbox().execute(f"sleep 2; touch {marker}", timeout=60))
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(2.5)
+        assert not marker.exists()
+
+    @pytest.mark.skipif(os.name == "nt", reason="posix_shell is for Linux and macOS")
+    @pytest.mark.asyncio
+    async def test_posix_shell_is_bash_when_installed(self, monkeypatch):
+        from agent.safety import sandbox as module
+
+        if module.shutil.which("bash"):
+            result = await LocalSandbox().execute("a=(x y); [[ ${a[1]} == y ]] && echo ${a[1]^^}")
+            assert result.output == "Y\n"
+        monkeypatch.setattr(module.shutil, "which", lambda _name: None)
+        assert module.posix_shell() == "/bin/sh"
+        assert (await LocalSandbox().execute("echo $0")).stdout == "/bin/sh\n"
+
+    @needs_bash
+    @pytest.mark.asyncio
     async def test_execute_stderr(self):
         sb = LocalSandbox()
         result = await sb.execute("echo error >&2")
@@ -1275,6 +1318,22 @@ class TestSandboxResult:
     def test_output_empty(self):
         r = SandboxResult()
         assert r.output == "(no output)"
+
+    def test_timeout_report(self):
+        r = SandboxResult(timed_out=True, exit_code=-1)
+        assert r.timeout_report(5) == "Error: command timed out after 5s"
+        r = SandboxResult(stdout="step 1\n", stderr="warn\n", timed_out=True, exit_code=-1)
+        assert r.timeout_report(5) == (
+            "Error: command timed out after 5s\n"
+            "Output before the timeout:\nstep 1\n\nSTDERR:\nwarn\n"
+        )
+
+    def test_timeout_report_keeps_the_end(self):
+        r = SandboxResult(stdout="a" * 20_000 + "last", timed_out=True, exit_code=-1)
+        report = r.timeout_report(5)
+        assert report.endswith("last")
+        assert "(10004 earlier characters omitted)" in report
+        assert len(report) < 10_200
 
     def test_output_timeout(self):
         r = SandboxResult(timed_out=True, exit_code=-1)

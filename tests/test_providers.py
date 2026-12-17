@@ -1286,6 +1286,16 @@ class TestOpenAIStreamReasoningField:
         assert "".join(d.reasoning_delta for d in deltas) == "hmm"
         assert "".join(d.text for d in deltas) == "ok"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("finish", "expected"),
+        [("length", "max_tokens"), ("content_filter", "refusal"), ("stop", ""), ("tool_calls", "")],
+    )
+    async def test_cut_off_reaches_the_loop(self, finish, expected):
+        chunks = [self._chunk(reasoning_content="hmm"), self._chunk(finish=finish)]
+        deltas = await self._run(self._make_provider(), chunks)
+        assert [d.stop_reason for d in deltas if d.done] == [expected]
+
     def test_sends_reasoning_follows_supports_reasoning(self):
         assert self._make_provider(supports_reasoning=True).sends_reasoning is True
         assert self._make_provider(supports_reasoning=False).sends_reasoning is False
