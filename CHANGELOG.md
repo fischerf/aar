@@ -9,27 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- **`bash` tool runs bash on Linux and macOS** — it used `/bin/sh`, which is dash on
-  Debian and Ubuntu and rejects bash syntax. Without bash, `/bin/sh` is still used; the
-  system prompt names the shell. See [docs/tools.md](docs/tools.md#bash).
-
-### Fixed
-- **Repetition guard stopped runs that made progress** — it compared only the first 200
-  characters of each argument, so different scripts with the same beginning counted as
-  repeated calls. See [docs/agent_loop.md](docs/agent_loop.md#2-repetition--stuck-loop-detection).
-- **Output of a timed-out command** — `bash` and `powershell` returned only the timeout
-  error. The end of the output now follows it, also when the command used the longest
-  allowed timeout, and a cancelled command no longer keeps running in the background.
-  See [docs/tools.md](docs/tools.md#bash).
-- **Responses cut off by the token limit while streaming** — the `openai` and `generic`
-  providers reported them as a normal end, so the `max_tokens` recovery never ran. If the
-  limit hits during the reasoning, the model is now asked for its next step instead of
-  continuing the reasoning. See [docs/agent_loop.md](docs/agent_loop.md#1-max-tokens-recovery).
-
 ---
 
-## [0.5.6] - 2026-12-17
+## [0.5.6] - 2026-12-18
 
 ### Added
 - **`/effort` over ACP** — editors such as Zed list `/effort` with the other slash
@@ -42,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every model with effort levels, including OpenAI-compatible profiles that set
   `reasoning_effort` or `reasoning_levels`, lists the levels of the active model and
   has a *Default* entry. See [docs/acp.md](docs/acp.md#reasoning-effort).
+- **`bash` tool runs bash on Linux and macOS** — it used `/bin/sh`, which is dash on
+  Debian and Ubuntu and rejects bash syntax. Without bash, `/bin/sh` is still used; the
+  system prompt names the shell. See [docs/tools.md](docs/tools.md#bash).
 
 ### Fixed
 - **ACP selectors after a slash command** — `/model <name>` left the editor's model
@@ -52,6 +37,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to a file that was attached is removed; all other text stays as typed. An
   over-long `@…` or an unknown `@~user/…` no longer ends the command with an
   error. See [docs/development.md](docs/development.md#cli--tui--file-syntax).
+- **Repetition guard stopped runs that made progress** — it compared only the first 200
+  characters of each argument, so different scripts with the same beginning counted as
+  repeated calls. See [docs/agent_loop.md](docs/agent_loop.md#2-repetition--stuck-loop-detection).
+- **Output of a timed-out command** — `bash` and `powershell` returned only the timeout
+  error. The end of the output now follows it, also when the command used the longest
+  allowed timeout, and a cancelled command no longer keeps running in the background.
+  See [docs/tools.md](docs/tools.md#bash).
+- **Responses cut off by the token limit while streaming** — the `openai` and `generic`
+  providers reported them as a normal end, so the `max_tokens` recovery never ran. If the
+  limit hits during the reasoning, the model is now asked for its next step instead of
+  continuing the reasoning. See [docs/agent_loop.md](docs/agent_loop.md#1-max-tokens-recovery).
 
 ---
 
