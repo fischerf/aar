@@ -31,6 +31,7 @@ from acp.schema import (  # noqa: E402
     AgentMessageChunk,
     AllowedOutcome,
     AvailableCommandsUpdate,
+    ConfigOptionUpdate,
     CreateTerminalResponse,
     CurrentModeUpdate,
     KillTerminalResponse,
@@ -47,6 +48,22 @@ from acp.schema import (  # noqa: E402
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+QWEN4_SHOW = {
+    "capabilities": ["thinking"],
+    "thinking": {"values": [False, "low", "high", "xhigh"], "default": "high"},
+}
+
+
+def _ollama_show(monkeypatch: pytest.MonkeyPatch, show: dict) -> None:
+    """Let Ollama's ``/api/show`` answer with the levels in *show*."""
+    from agent.providers.ollama import OllamaProvider, _levels_from_show
+
+    async def levels(self: Any) -> Any:
+        return _levels_from_show(show)
+
+    monkeypatch.setattr(OllamaProvider, "reasoning_levels", levels)
 
 
 def _make_config(session_dir: Any) -> AgentConfig:
@@ -671,7 +688,8 @@ class TestWireSessionDiscovery:
             assert "read_only" not in option_ids
 
     @pytest.mark.asyncio
-    async def test_qwen38_advertises_reasoning_effort(self, tmp_path):
+    async def test_ollama_advertises_the_models_effort_levels(self, tmp_path, monkeypatch):
+        _ollama_show(monkeypatch, QWEN4_SHOW)
         config = _make_config(tmp_path).model_copy(
             update={
                 "provider": ProviderConfig(
@@ -690,8 +708,9 @@ class TestWireSessionDiscovery:
 
             effort = next(o for o in resp.config_options if o.id == "reasoning_effort")
             assert effort.category == "thought_level"
-            assert effort.current_value == "xhigh"
-            assert [o.value for o in effort.options] == ["xhigh", "medium", "low"]
+            assert effort.current_value == "default"
+            assert [o.value for o in effort.options] == ["default", "off", "low", "high", "xhigh"]
+            assert effort.options[0].name == "Default (High)"
 
     @pytest.mark.asyncio
     async def test_load_session_advertises_current_mode(self, tmp_path):
@@ -812,7 +831,8 @@ class TestWireSetConfigOption:
             assert agent._session_modes[sid] == "read-only"
 
     @pytest.mark.asyncio
-    async def test_set_reasoning_effort_via_config_option(self, tmp_path):
+    async def test_set_reasoning_effort_via_config_option(self, tmp_path, monkeypatch):
+        _ollama_show(monkeypatch, QWEN4_SHOW)
         config = _make_config(tmp_path).model_copy(
             update={
                 "provider": ProviderConfig(
@@ -832,13 +852,98 @@ class TestWireSetConfigOption:
             resp = await client_side.set_config_option(
                 config_id="reasoning_effort",
                 session_id=sess.session_id,
-                value="medium",
+                value="low",
             )
 
             provider = agent._session_configs[sess.session_id].resolve_provider()
-            assert provider.extra["reasoning_effort"] == "medium"
+            assert provider.extra["reasoning_effort"] == "low"
+            assert "reasoning_effort" not in config.provider.extra
             effort = next(o for o in resp.config_options if o.id == "reasoning_effort")
-            assert effort.current_value == "medium"
+            assert effort.current_value == "low"
+
+            with pytest.raises(Exception):
+                await client_side.set_config_option(
+                    config_id="reasoning_effort", session_id=sess.session_id, value="medium"
+                )
+            provider = agent._session_configs[sess.session_id].resolve_provider()
+            assert provider.extra["reasoning_effort"] == "low"
+
+    @pytest.mark.asyncio
+    async def test_effort_command_switches_and_updates_the_selector(self, tmp_path):
+        """/effort works for an OpenAI-compatible profile whose levels are unknown."""
+        profile = ProviderConfig(
+            name="openai",
+            model="local",
+            base_url="http://localhost:1/v1",
+            extra={"reasoning_effort": "xhigh"},
+        )
+        config = _make_config(tmp_path).model_copy(
+            update={"provider": "engine", "providers": {"engine": profile}}
+        )
+        model = MockProvider()  # no responses queued: the model must not be called
+        agent = _make_aar_sdk_agent(config, model)
+        client = _CaptureClient()
+
+        def efforts(options: list[Any]) -> tuple[str, list[str]]:
+            option = next(o for o in options if o.id == "reasoning_effort")
+            return option.current_value, [o.value for o in option.options]
+
+        async with _AcpPair(agent, client) as (_, client_side):
+            await client_side.initialize(protocol_version=1)
+            sess = await client_side.new_session(cwd="/ws", mcp_servers=[])
+            sid = sess.session_id
+            assert efforts(sess.config_options) == ("xhigh", ["default", "xhigh"])
+
+            for arg, expected in [
+                ("low", ("low", ["default", "xhigh", "low"])),
+                ("default", ("default", ["default", "xhigh"])),
+            ]:
+                client.notifications.clear()
+                await client_side.prompt(
+                    session_id=sid, prompt=[TextContentBlock(type="text", text=f"/effort {arg}")]
+                )
+                await asyncio.sleep(0.05)
+                updates = [u for _, u in client.notifications]
+                texts = [u.content.text for u in updates if isinstance(u, AgentMessageChunk)]
+                assert texts and "Reasoning effort for openai/local" in texts[0]
+                pushed = [u for u in updates if isinstance(u, ConfigOptionUpdate)]
+                assert efforts(pushed[-1].config_options) == expected
+
+            client.notifications.clear()
+            await client_side.prompt(
+                session_id=sid, prompt=[TextContentBlock(type="text", text="/effort")]
+            )
+            await asyncio.sleep(0.05)
+            updates = [u for _, u in client.notifications]
+            assert not [u for u in updates if isinstance(u, ConfigOptionUpdate)]
+            text = next(u.content.text for u in updates if isinstance(u, AgentMessageChunk))
+            assert text.startswith("```text\n") and "<level>" in text
+
+        assert model.call_history == []
+        assert profile.extra == {"reasoning_effort": "xhigh"}
+
+    @pytest.mark.asyncio
+    async def test_selector_follows_the_model(self, tmp_path, monkeypatch):
+        _ollama_show(monkeypatch, QWEN4_SHOW)
+        config = _make_config(tmp_path).model_copy(
+            update={
+                "provider": "local",
+                "providers": {
+                    "local": ProviderConfig(name="ollama", model="qwen4"),
+                    "claude": ProviderConfig(name="anthropic", model="claude-x"),
+                },
+            }
+        )
+        agent = _make_aar_sdk_agent(config, MockProvider())
+
+        async with _AcpPair(agent, _CaptureClient()) as (_, client_side):
+            await client_side.initialize(protocol_version=1)
+            sess = await client_side.new_session(cwd="/ws", mcp_servers=[])
+            assert "reasoning_effort" in {o.id for o in sess.config_options}
+            resp = await client_side.set_config_option(
+                config_id="model", session_id=sess.session_id, value="claude"
+            )
+            assert "reasoning_effort" not in {o.id for o in resp.config_options}
 
     @pytest.mark.asyncio
     async def test_set_config_option_returns_full_options(self, tmp_path):

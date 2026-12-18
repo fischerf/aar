@@ -18,7 +18,7 @@ On connection, Aar reports the following capabilities to the editor:
 | `session.list` | supported | Editor can show Aar session history in its sidebar |
 | `session.close` | supported | Editor notifies Aar when a session tab is closed |
 | `session.set_mode` | supported | Editor can switch between `auto` / `review` / `read-only` modes |
-| `session.set_config_option` | supported | Editor can change the model, mode, and Ollama reasoning effort at runtime |
+| `session.set_config_option` | supported | Editor can change the model, mode, and [reasoning effort](#reasoning-effort) at runtime |
 | `prompt.embedded_context` | `true` | `@`-mentions embed file contents that Aar reads |
 | `mcp_capabilities.http` | `true` | Editor forwards HTTP MCP servers to Aar |
 | `mcp_capabilities.sse` | `false` | SSE transport not supported (servers skipped with warning) |
@@ -244,7 +244,7 @@ curl -s -N -X POST http://127.0.0.1:8000/runs \
 | `session/fork` | Branches a session at a given message index; returns a fresh `session_id` with the trimmed history |
 | `session/resume` | Re-attaches to an existing session by id (equivalent to `load` for saved sessions, but does not replay history) |
 | `session/set_mode` | Switches the session between `auto` / `review` / `read-only`; emits a `current_mode_update` notification |
-| `session/set_config_option` | Changes the session model, mode, or Ollama `reasoning_effort`; returns the complete updated option list |
+| `session/set_config_option` | Changes the session model, mode, or `reasoning_effort`; returns the complete updated option list |
 
 ### Streaming updates pushed during a prompt
 
@@ -429,6 +429,29 @@ remainder of that session without affecting other sessions:
 In Zed, model switching is available once Zed exposes a UI for `set_session_model`.
 Until then you can watch the debug log (`--log-level debug`) to confirm the call arrives and is applied.
 
+### Reasoning effort
+
+Two ways to change how much the model thinks, both for the current session only and from the next
+prompt on:
+
+- **`/effort`** — lists the levels of the active model; `/effort <level>` switches,
+  `/effort default` goes back to the model's own default (same command as in the
+  [terminal transports](providers.md#reasoning-effort-effort)).
+- **Reasoning effort** selector — config option `reasoning_effort`, `category="thought_level"`,
+  with *Default* and the levels of the active model.
+
+The levels come from the model (Ollama) or from `extra.reasoning_levels` in the profile. When they
+are unknown, `/effort` accepts any level, and the selector offers only the profile's
+level and the current one; with neither there is no selector. Declare them to get the full list:
+
+```json
+"extra": { "reasoning_effort": "high", "reasoning_levels": ["low", "medium", "high"] }
+```
+
+Models without effort levels and providers that cannot take one (Anthropic, Gemini, generic) have
+no selector. `/model`, `/effort` and the selectors stay in step: a change by command is sent to the
+editor as `config_option_update`.
+
 ### Plan tracking
 
 Every tool call during a prompt builds a live plan that Aar streams back as `plan` updates:
@@ -489,7 +512,7 @@ global `self._config`:
 | `set_config_option("auto_approve_writes", v)` | `require_approval_for_writes = not v` — single flag |
 | `set_config_option("auto_approve_execute", v)` | `require_approval_for_execute = not v` — single flag |
 | `set_config_option("read_only", v)` | `read_only = v` — single flag |
-| `set_config_option("reasoning_effort", v)` | Sets `extra.reasoning_effort` to `xhigh`, `medium`, or `low` for the session; offered for Ollama profiles that set `reasoning_effort` and for every `qwen3.8` profile |
+| `set_config_option("reasoning_effort", v)` | Sets `extra.reasoning_effort` to a level of the active model for the session, `default` removes it (see [Reasoning effort](#reasoning-effort)) |
 
 `set_mode` is coarse (rewrites all three flags together); `set_config_option` is fine-grained
 (one flag at a time). After `set_mode("auto")` followed by `set_config_option("read_only", true)`

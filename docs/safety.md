@@ -311,7 +311,7 @@ For the full execution-path diagrams and honest per-mode strength/weakness analy
 
 | Mode | Platform | Mechanism |
 |------|----------|-----------|
-| `local` | all | No isolation — plain `bash -c cmd` |
+| `local` | all | No isolation — plain `bash -c cmd` (`/bin/sh` without bash) |
 | `linux` | Linux ≥ 5.13 | Landlock LSM (write-restricted to workspace) + `ulimit -v` memory cap |
 | `windows` | Windows | Job Object (memory/process caps) + Low Integrity Level (write-restricted) |
 | `wsl` | Windows | Dedicated WSL2 distro (`wsl -d <distro> -- sh -c <cmd>`) |

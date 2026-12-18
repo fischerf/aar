@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import mimetypes
 import re
 from pathlib import Path
@@ -15,6 +16,8 @@ from agent.core.events import (
     ImageURLBlock,
     TextBlock,
 )
+
+logger = logging.getLogger(__name__)
 
 # Supported MIME prefixes for each modality
 _IMAGE_MIMES = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff"}
@@ -40,8 +43,13 @@ _EXT_TO_MIME: dict[str, str] = {
     ".mov": "video/quicktime",
 }
 
-# Pattern to detect file attachments in user input: @path/to/file
-_ATTACHMENT_RE = re.compile(r"@((?:[A-Za-z]:)?[\\/]?[^\s@]+\.[a-zA-Z0-9]+)")
+# Pattern to detect file attachments in user input: @path/to/file. The "@" must
+# not follow a character that can end the first part of an address
+# (user@example.com, git@host:repo.git, <user>@example.com, *@example.com).
+# Opening brackets, quotes and non-ASCII text (Chinese has no spaces) may precede it.
+_ATTACHMENT_RE = re.compile(
+    r"(?<![A-Za-z0-9_.%+\-*/$&#!?~^|=>)\]}])@((?:[A-Za-z]:)?[\\/]?[^\s@]+\.[a-zA-Z0-9]+)"
+)
 
 
 def is_binary_file(path: Path, sample: int = 8192) -> bool:
@@ -208,43 +216,44 @@ def parse_multimodal_input(user_input: str) -> str | list[ContentBlock]:
     Syntax: prefix any local file path with ``@`` to attach it.
     Example: ``What's in this image? @photo.jpg``
 
-    Returns a plain string when no attachments are found, or a list of
+    Only references to files that were attached are taken out of the text.
+    Everything else that contains an ``@`` (``user@example.com``,
+    ``@app.route``, ``@types/node.js``, a file that does not exist) stays as
+    typed, so a prompt never loses content.
+
+    Returns a plain string when nothing was attached, or a list of
     :class:`ContentBlock` objects when at least one valid attachment exists.
     """
-    matches = list(_ATTACHMENT_RE.finditer(user_input))
-    if not matches:
-        return user_input
-
     blocks: list[ContentBlock] = []
     errors: list[str] = []
 
-    # Extract the text (with @file references removed)
-    text = _ATTACHMENT_RE.sub("", user_input).strip()
-
-    # Process attachments — media blocks BEFORE text for optimal model performance
-    for m in matches:
-        raw_path = m.group(1)
-        path = Path(raw_path).expanduser()
-        if not path.is_absolute():
-            path = Path.cwd() / path
+    def attach(m: re.Match[str]) -> str:
+        """Attach the referenced file; return what replaces the reference."""
         try:
-            block = file_to_content_block(path)
-            blocks.append(block)
-        except (FileNotFoundError, ValueError) as exc:
+            path = Path(m.group(1)).expanduser()
+            if not path.is_absolute():
+                path = Path.cwd() / path
+            blocks.append(file_to_content_block(path))
+        except (FileNotFoundError, PermissionError) as exc:
+            # Probably not meant as a file, unless the name says image/audio/video.
+            if classify_mime(detect_mime(path)) != "unknown":
+                errors.append(str(exc))
+        except ValueError as exc:
             errors.append(str(exc))
+        except (OSError, RuntimeError) as exc:
+            # Unusable as a path: too long, unknown ~user, not readable.
+            logger.debug("not attached: %.200s (%s)", m.group(0), exc)
+        else:
+            return ""
+        return m.group(0)
 
-    if errors and not blocks:
-        # All attachments failed — return the original text with error info
-        error_text = "; ".join(errors)
-        return (
-            f"{text}\n[Attachment errors: {error_text}]"
-            if text
-            else f"[Attachment errors: {error_text}]"
-        )
-
-    # Append error info for partially failed attachments
+    text = _ATTACHMENT_RE.sub(attach, user_input)
+    if blocks:
+        text = text.strip()
     if errors:
         text += f"\n[Attachment errors: {'; '.join(errors)}]"
+    if not blocks:
+        return text
 
     # Add text block last (media before text for Gemma 4 best results)
     if text:

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
 from agent.core.config import ProviderConfig
-from agent.core.events import ProviderMeta, ReasoningBlock, ToolCall
+from agent.core.events import ProviderMeta, ReasoningBlock, StopReason, ToolCall
 
 # Keys in ``ProviderConfig.extra`` consumed by the framework, extensions, or
 # adapter constructors.  These must **never** be forwarded to an upstream API
@@ -62,6 +62,21 @@ class StreamDelta:
     # it from whether tool calls arrived.
     stop_reason: str = ""
     stop_details: dict[str, Any] | None = None
+
+
+def stream_stop_reason(stop_reason: str, has_tool_calls: bool) -> str:
+    """The ``stop_reason`` for the terminal :class:`StreamDelta`.
+
+    Passes on the reasons the runner cannot infer (``max_tokens``, ``refusal``).
+    Everything else stays empty, so the runner decides by whether tool calls
+    arrived: servers report ``stop`` next to tool calls and the reverse.
+    """
+    if has_tool_calls or stop_reason not in {
+        StopReason.MAX_TOKENS.value,
+        StopReason.REFUSAL.value,
+    }:
+        return ""
+    return stop_reason
 
 
 @dataclass
@@ -262,4 +277,9 @@ class Provider(ABC):
                 }
             )
 
-        yield StreamDelta(done=True, meta=response.meta)
+        yield StreamDelta(
+            done=True,
+            meta=response.meta,
+            stop_reason=stream_stop_reason(response.stop_reason, bool(response.tool_calls)),
+            stop_details=response.stop_details,
+        )

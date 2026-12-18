@@ -279,6 +279,24 @@ class TestLegacyMetadataState:
         assert hint == _ACP_TERMINAL_HINT
 
 
+class TestRepetitionSignature:
+    @staticmethod
+    def _stuck_after(commands: list[str]) -> bool:
+        guardrails = LoopGuardrails(GuardrailsConfig(max_repeated_tool_steps=2))
+        session = Session()
+        for i, command in enumerate(commands):
+            call = ToolCall(tool_call_id=f"t{i}", tool_name="bash", arguments={"command": command})
+            guardrails.observe_tool_calls(session, [call])
+        return guardrails.is_stuck(session)
+
+    def test_long_scripts_with_the_same_start_differ(self) -> None:
+        head = "python3 << 'EOF'\n" + "import struct\n" * 30
+        assert not self._stuck_after([head + f"print({i})\nEOF" for i in range(5)])
+
+    def test_the_same_long_script_is_a_repetition(self) -> None:
+        assert self._stuck_after(["x" * 5000] * 3)
+
+
 # ---------------------------------------------------------------------------
 # Premature end_turn recovery tests
 # ---------------------------------------------------------------------------

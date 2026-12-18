@@ -68,6 +68,7 @@ from agent.providers.base import (
     ProviderResponse,
     StreamDelta,
     reasoning_fields_enabled,
+    stream_stop_reason,
 )
 from agent.providers.errors import translate_provider_errors
 from agent.providers.openai import _with_reasoning
@@ -409,7 +410,13 @@ class GenericProvider(Provider):
                                 model=stream_model,
                                 usage=stream_usage,
                             )
-                        yield StreamDelta(done=True, meta=stream_meta)
+                        yield StreamDelta(
+                            done=True,
+                            meta=stream_meta,
+                            stop_reason=stream_stop_reason(
+                                _map_stop_reason(finish_reason), bool(tool_acc)
+                            ),
+                        )
                         return
 
         except httpx.TimeoutException as exc:

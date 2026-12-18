@@ -15,6 +15,7 @@ from typing import Any
 from agent import __version__
 from agent.core.agent import Agent as AarAgent
 from agent.core.config import AgentConfig, ProviderConfig
+from agent.core.effort import EffortResult, EffortSupport, change_effort, lookup_effort
 from agent.core.events import (
     AssistantMessage,
     CompactionEvent,
@@ -46,8 +47,6 @@ from .common import (
     _prompt_content,
     _load_default_config,
     _map_stop_reason,
-    _OLLAMA_REASONING_EFFORTS,
-    _supports_reasoning_effort,
     _model_id_to_provider,
     _side_effects_to_tool_kind,
     agent_text,
@@ -127,6 +126,9 @@ class AarAcpAgent:
         # Per-session extension managers — loaded at session creation so that
         # extension slash-commands are available before the agent loop runs.
         self._extension_managers: dict[str, Any] = {}
+        # Reasoning-effort support per model, so the options of every new
+        # session do not ask the provider again (see _effort_support()).
+        self._effort_cache: dict[tuple[str, ...], EffortSupport] = {}
 
     def _session_lock(self, session_id: str) -> asyncio.Lock:
         lock = self._session_locks.get(session_id)
@@ -308,12 +310,7 @@ class AarAcpAgent:
         resp = NewSessionResponse(
             session_id=sid,
             modes=_build_mode_state(cfg.safety, self._session_modes.get(sid)),
-            config_options=_build_config_options(
-                cfg.safety,
-                cfg.resolve_provider(),
-                self._session_modes.get(sid),
-                providers=cfg.providers,
-            ),
+            config_options=await self._config_options(sid),
         )
         logger.debug(
             "ACP: new_session response payload: %s",
@@ -405,12 +402,7 @@ class AarAcpAgent:
             cfg = self._session_configs.get(session_id, self._config)
             resp = LoadSessionResponse(
                 modes=_build_mode_state(cfg.safety, self._session_modes.get(session_id)),
-                config_options=_build_config_options(
-                    cfg.safety,
-                    cfg.resolve_provider(),
-                    self._session_modes.get(session_id),
-                    providers=cfg.providers,
-                ),
+                config_options=await self._config_options(session_id),
             )
             logger.debug(
                 "ACP: load_session response payload: %s",
@@ -611,7 +603,7 @@ class AarAcpAgent:
         Pushes both a ``CurrentModeUpdate`` (legacy) and a ``ConfigOptionUpdate``
         (current spec) so all client versions track the change.
         """
-        from acp.schema import ConfigOptionUpdate, CurrentModeUpdate, SetSessionModeResponse
+        from acp.schema import CurrentModeUpdate, SetSessionModeResponse
 
         validate_session_id(session_id)
         base_cfg = self._session_configs.get(session_id, self._config)
@@ -663,23 +655,7 @@ class AarAcpAgent:
             )
             # Current spec: push full configOptions so the model/mode/config
             # dropdowns stay in sync for clients that use configOptions.
-            cfg = self._session_configs.get(session_id, self._config)
-            self._spawn(
-                self._conn.session_update(
-                    session_id=session_id,
-                    update=ConfigOptionUpdate(
-                        session_update="config_option_update",
-                        config_options=_build_config_options(
-                            cfg.safety,
-                            cfg.resolve_provider(),
-                            mode_id,
-                            providers=cfg.providers,
-                        ),
-                    ),
-                    source=self._agent_name,
-                ),
-                name=f"config-update-{session_id}",
-            )
+            self._spawn(self._push_config_options(session_id), name=f"config-update-{session_id}")
 
         logger.info("ACP: session %s mode → %s", session_id, mode_id)
         return SetSessionModeResponse()
@@ -696,7 +672,7 @@ class AarAcpAgent:
         Supported options:
 
         * ``model`` (select) — switch the active model
-        * ``reasoning_effort`` (select) — Qwen3.8 reasoning depth
+        * ``reasoning_effort`` (select) — a level of the active model, or ``default``
         * ``mode``  (select) — ``auto`` / ``review`` / ``read-only``
 
         Always returns the **complete** updated ``configOptions`` list as
@@ -722,7 +698,6 @@ class AarAcpAgent:
             self._session_configs[session_id] = base_cfg.model_copy(
                 update={"provider": new_provider}
             )
-            provider = new_provider
             logger.info(
                 "ACP: session %s model → %s/%s (via set_config_option)",
                 session_id,
@@ -730,20 +705,9 @@ class AarAcpAgent:
                 new_provider.model,
             )
         elif config_id == "reasoning_effort":
-            effort = str(value)
-            if not _supports_reasoning_effort(provider):
-                raise ValueError("reasoning_effort is only supported for Ollama Qwen3.8 providers")
-            if effort not in _OLLAMA_REASONING_EFFORTS:
-                allowed = ", ".join(_OLLAMA_REASONING_EFFORTS)
-                raise ValueError(f"Unknown reasoning effort: {effort!r}; expected {allowed}")
-            new_provider = provider.model_copy(
-                update={"extra": {**provider.extra, "reasoning_effort": effort}}
-            )
-            self._session_configs[session_id] = base_cfg.model_copy(
-                update={"provider": new_provider}
-            )
-            provider = new_provider
-            logger.info("ACP: session %s reasoning effort → %s", session_id, effort)
+            result = await self._set_effort(session_id, str(value))
+            if not result.changed:
+                raise ValueError(result.text)
         elif config_id == "mode":
             mode_id = str(value)
             _refuse_auto_under_profile(mode_id)
@@ -775,18 +739,11 @@ class AarAcpAgent:
                 raise ValueError(f"Unknown mode: {mode_id!r}")
             self._session_configs[session_id] = base_cfg.model_copy(update={"safety": new_safety})
             self._session_modes[session_id] = mode_id
-            safety = new_safety
             logger.info("ACP: session %s mode → %s (via set_config_option)", session_id, mode_id)
         else:
             raise ValueError(f"Unknown config option: {config_id!r}")
 
-        config_opts = _build_config_options(
-            safety,
-            provider,
-            self._session_modes.get(session_id),
-            providers=base_cfg.providers,
-        )
-        return SetSessionConfigOptionResponse(config_options=config_opts)
+        return SetSessionConfigOptionResponse(config_options=await self._config_options(session_id))
 
     async def fork_session(
         self,
@@ -1138,12 +1095,26 @@ class AarAcpAgent:
             self._cancel_events.pop(session_id, None)
             self._store.save(session)
             return PromptResponse(stop_reason=stop_reason, **_resp_extra)
-        if cmd in ("/status", "/tools", "/policy", "/model"):
+        if cmd in ("/status", "/tools", "/policy", "/model", "/effort"):
             cmd_args = (
                 text.strip().split(maxsplit=1)[1] if len(text.strip().split(maxsplit=1)) > 1 else ""
             )
-            reply = self._handle_slash_command(cmd, session_id, session, args=cmd_args)
+            if cmd == "/effort":
+                result = await self._set_effort(session_id, cmd_args)
+                # Fenced: Markdown would join the lines and drop "<level>".
+                reply = f"```text\n{result.text}\n```" if "\n" in result.text else result.text
+                options_changed = result.changed
+            else:
+                reply = self._handle_slash_command(cmd, session_id, session, args=cmd_args)
+                options_changed = cmd == "/model" and bool(cmd_args)
             _push(agent_text(reply))
+            if options_changed:
+                # Keep the editor's model and effort selectors in step.
+                update_tasks.append(
+                    self._spawn(
+                        self._push_config_options(session_id), name=f"config-update-{session_id}"
+                    )
+                )
             if update_tasks:
                 await asyncio.gather(*update_tasks, return_exceptions=True)
             self._cancel_events.pop(session_id, None)
@@ -1381,6 +1352,80 @@ class AarAcpAgent:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    async def _effort_support(self, provider: ProviderConfig) -> EffortSupport:
+        """The reasoning-effort levels of *provider*'s model, cached once known.
+
+        Raises when the provider cannot be created (e.g. missing API key).
+        """
+        declared = str(provider.extra.get("reasoning_levels"))
+        key = (provider.name, provider.model, provider.base_url or "", declared)
+        support = self._effort_cache.get(key)
+        if support is None:
+            support = await lookup_effort(provider)
+            if support.levels is not None or not support.supported:
+                self._effort_cache[key] = support
+        return support
+
+    async def _set_effort(self, session_id: str, arg: str) -> EffortResult:
+        """Run ``/effort [level]`` for *session_id*, for that session only."""
+        provider = self._session_configs.get(session_id, self._config).resolve_provider()
+        try:
+            support = await self._effort_support(provider)
+        except Exception as exc:  # noqa: BLE001 — e.g. missing API key or package
+            return EffortResult(
+                f"{provider.name}/{provider.model} is not available: {exc}", error=True
+            )
+        result = change_effort(provider, support, arg)
+        if result.config is not None:
+            # Read again: the lookup may have waited for the provider.
+            cfg = self._session_configs.get(session_id, self._config)
+            if cfg.resolve_provider() != provider:
+                return EffortResult("The model was changed meanwhile, try again.", error=True)
+            self._session_configs[session_id] = cfg.model_copy(update={"provider": result.config})
+            logger.info("ACP: session %s: %s", session_id, result.text)
+        return result
+
+    async def _config_options(self, session_id: str) -> list[Any]:
+        """The complete ``configOptions`` list for the current state of *session_id*."""
+        cfg = self._session_configs.get(session_id, self._config)
+        provider = cfg.resolve_provider()
+        try:
+            effort = await self._effort_support(provider)
+        except Exception as exc:  # noqa: BLE001 — the selector is optional
+            logger.debug("ACP: no effort levels for %s/%s: %s", provider.name, provider.model, exc)
+            effort = None
+        # Levels from the profiles of this model, so a level that was switched
+        # away from stays selectable when the model's levels are unknown.
+        known = [
+            str(p.extra["reasoning_effort"])
+            for p in (self._config.resolve_provider(), *cfg.providers.values())
+            if (p.name, p.model) == (provider.name, provider.model)
+            and p.extra.get("reasoning_effort")
+        ]
+        return _build_config_options(
+            cfg.safety,
+            provider,
+            self._session_modes.get(session_id),
+            providers=cfg.providers,
+            effort=effort,
+            known_efforts=known,
+        )
+
+    async def _push_config_options(self, session_id: str) -> None:
+        """Send the current ``configOptions`` to the client."""
+        from acp.schema import ConfigOptionUpdate
+
+        if self._conn is None:
+            return
+        await self._conn.session_update(
+            session_id=session_id,
+            update=ConfigOptionUpdate(
+                session_update="config_option_update",
+                config_options=await self._config_options(session_id),
+            ),
+            source=self._agent_name,
+        )
 
     def _make_aar_agent(
         self,
