@@ -662,8 +662,9 @@ By default, the system prompt is assembled automatically from these layers (all 
 | 4 | **Global rules** | `~/.aar/rules.md` | Who the agent is and how it works — yours to edit (see below) |
 | 5 | **Global drop-ins** | `~/.aar/rules.d/*.md` (sorted) | Environment-specific additions; drop files in without editing the main file |
 | 6 | **Extra rules** | files in `$AAR_EXTRA_RULES` (`os.pathsep`-separated) | Rules from an app that embeds aar (Aar Desktop) |
-| 7 | **Project rules** | `<project_rules_dir>/rules.md` | Project-specific instructions (checked into git) |
-| 8 | **Project drop-ins** | `<project_rules_dir>/rules.d/*.md` (sorted) | Per-contributor or per-machine overrides; can be gitignored |
+| 7 | **Project guide** | `AGENTS.md`, else `CLAUDE.md`, in the working directory | The guide many projects already keep for coding agents (see below) |
+| 8 | **Project rules** | `<project_rules_dir>/rules.md` | Project-specific instructions (checked into git) |
+| 9 | **Project drop-ins** | `<project_rules_dir>/rules.d/*.md` (sorted) | Per-contributor or per-machine overrides; can be gitignored |
 
 `AAR_NO_GLOBAL_RULES=1` leaves out layers 4 and 5 — for an embedding app whose own rules replace the
 CLI's coding-agent rules. Missing files are skipped; the layers are concatenated in order, separated by
@@ -687,6 +688,17 @@ upgrade.
 ```
 
 **Global drop-ins** — place any number of `.md` files in `~/.aar/rules.d/` and they are appended after `rules.md`, sorted by filename. Useful for environment-specific rules (e.g. `10-work-proxy.md`, `20-local-models.md`) without touching the main file.
+
+**Project guide** — aar puts the first of `AGENTS.md` and `CLAUDE.md` that exists in the working
+directory into the prompt, so the model knows it without being told to read it. It comes before the
+project rules, which can override it. Files above 32,000 characters are cut, with a note to read the
+rest. `project_doc_files` names other files or switches it off:
+
+```json
+{ "project_doc_files": ["AGENTS.md", "CLAUDE.md"] }
+```
+
+`[]` loads no guide. This is useful for models with a small context window.
 
 **Project rules** — create `<project_rules_dir>/rules.md` (default `.agent/rules.md`) for instructions specific to the current repo:
 

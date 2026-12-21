@@ -215,6 +215,7 @@ class Agent:
             tool_guidelines=self.registry.get_prompt_guidelines() or None,
             skills_text=skills_text,
             shell_tools=sorted(SHELL_TOOL_NAMES & set(self.registry.names())),
+            project_doc_files=self.config.project_doc_files,
         )
 
     def on_event(self, callback: Callable[[Event], Any]) -> None:

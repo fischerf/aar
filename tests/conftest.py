@@ -28,6 +28,24 @@ def _isolate_user_dir(tmp_path):
         yield
 
 
+@pytest.fixture(autouse=True)
+def _isolate_checkout_guide(monkeypatch):
+    """Keep the checkout's own AGENTS.md / CLAUDE.md out of the prompts under test.
+
+    Tests run in the repo root, so the guide would change prompt sizes depending on what
+    the developer has there. Tests that change into their own directory are unaffected.
+    """
+    from agent.core import config
+
+    real = config._project_doc_layer
+    root = Path(__file__).resolve().parent.parent
+    monkeypatch.setattr(
+        config,
+        "_project_doc_layer",
+        lambda names: None if Path.cwd().resolve() == root else real(names),
+    )
+
+
 def pytest_addoption(parser):
     parser.addoption(
         "--live", action="store_true", default=False, help="Run live tests against real providers"

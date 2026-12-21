@@ -902,6 +902,7 @@ def prompt(
             tool_guidelines=tool_guidelines or None,
             skills_text=skills_text,
             shell_tools=shell_tools,
+            project_doc_files=config.project_doc_files,
         )
         console.print("\n[bold]System prompt layers[/] (assembled in order):\n")
         for i, layer in enumerate(layer_list, 1):
@@ -930,6 +931,7 @@ def prompt(
         tool_guidelines=tool_guidelines or None,
         skills_text=skills_text,
         shell_tools=shell_tools,
+        project_doc_files=config.project_doc_files,
     )
 
     if raw:

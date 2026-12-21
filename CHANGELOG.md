@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`AGENTS.md` / `CLAUDE.md` in the system prompt** — aar loads the first of the two that
+  exists in the working directory, before `.agent/rules.md`. Until now the model saw it
+  only when the task mentioned it. `project_doc_files` names other files, `[]` switches it
+  off. See [docs/configuration.md](docs/configuration.md#configurable-system-prompt).
+
+### Changed
+- **Default rules ask for real evidence** — `config/rules/rules.md` no longer calls a test that
+  exits with 0 "enough evidence". The agent names the check that failed before its change and
+  passes now, never bends a test or reference to make a check pass, and stops when a required
+  tool or reference is missing. `aar init` does not overwrite an existing `~/.aar/rules.md`;
+  compare it with the template. See
+  [docs/configuration.md](docs/configuration.md#configurable-system-prompt).
+
 ---
 
 ## [0.5.6] - 2026-12-18
