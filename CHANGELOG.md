@@ -19,8 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the model sees the full tool results instead of shortened ones, and a server with a KV
   cache does not read the history again. Off by default. See
   [docs/configuration.md](docs/configuration.md#context-compaction).
+- **`read_file` opens images** — a PNG, JPEG, GIF or WebP file reaches a model with vision as
+  an image; other models get a one-line placeholder. Until now every model got the bytes as
+  garbled text. See [docs/tools.md](docs/tools.md#read_file).
 
 ### Changed
+- **Long tool output keeps its end** — only the start survived, so the error at the end of a
+  build or test run was lost. Now the start and the end stay. Command output has its own,
+  lower limit, `tools.max_command_output_chars` (16,000 characters; before: 50,000 as for all
+  tools). See [docs/tools.md](docs/tools.md#configuration).
 - **Default rules ask for real evidence** — `config/rules/rules.md` no longer calls a test that
   exits with 0 "enough evidence". The agent names the check that failed before its change and
   passes now, never bends a test or reference to make a check pass, and stops when a required

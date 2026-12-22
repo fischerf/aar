@@ -212,8 +212,10 @@ class ToolExecutor:
                 )
             images = list(output.images) if isinstance(output, ToolOutput) else []
             output_str = str(output)
-            if len(output_str) > self.tool_config.max_output_chars:
-                output_str = output_str[: self.tool_config.max_output_chars] + "\n... (truncated)"
+            limit = self.tool_config.max_output_chars
+            if spec.command_output and self.tool_config.max_command_output_chars:
+                limit = min(limit, self.tool_config.max_command_output_chars)
+            output_str = _shorten_output(output_str, limit)
             images, notes = _guard_images(images, self.tool_config.max_image_bytes)
             if notes:
                 output_str = "\n".join([output_str, *notes]) if output_str else "\n".join(notes)
@@ -289,6 +291,29 @@ def _guard_images(
         else:
             notes.append(f"[image omitted: {reason}]")
     return kept, notes
+
+
+def _shorten_output(text: str, limit: int) -> str:
+    """Cut the middle out of *text* so that about *limit* characters remain.
+
+    The start gets 30 %, the end 70 %: a build or test run reports what failed
+    at the end. A cut moves to the next line break unless that costs a large
+    part of the text (one very long line).
+    """
+    if len(text) <= limit:
+        return text
+    head_len = limit * 3 // 10
+    head = text[:head_len]
+    tail = text[len(text) - (limit - head_len) :]
+    end = head.rfind("\n") + 1
+    if end > len(head) * 3 // 4:
+        head = head[:end]
+    start = tail.find("\n") + 1
+    if start < len(tail) // 4:
+        tail = tail[start:]
+    left_out = len(text) - len(head) - len(tail)
+    gap = "" if head.endswith("\n") else "\n"
+    return f"{head}{gap}... (truncated: {left_out} characters left out here) ...\n{tail}"
 
 
 def _allows_null(prop: dict) -> bool:

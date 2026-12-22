@@ -102,6 +102,7 @@ def register_shell_tools(
             },
             side_effects=[SideEffect.EXECUTE],
             timeout_s=cap + _ps.TIMEOUT_MARGIN_S,
+            command_output=True,
             handler=bash,
         )
     )

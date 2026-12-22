@@ -30,7 +30,8 @@ config = AgentConfig(
                                                    # default: "powershell" instead of "bash" on a Windows PC without bash
         bash_default_timeout=120,                  # default seconds when the model omits `timeout` on a bash / powershell call
         command_timeout=300,                       # hard outer per-tool execution limit in seconds; 0 = no limit
-        max_output_chars=50_000,
+        max_output_chars=50_000,                   # longer tool results keep their start and end
+        max_command_output_chars=16_000,           # lower limit for bash / powershell / acp_terminal output; 0 = only max_output_chars
         keep_recent_images=3,                      # tool-result images (e.g. MCP screenshots) kept with data; 0 = none sent (docs/mcp.md#images)
         max_image_bytes=3_750_000,                 # bigger tool images are dropped with a note
         powershell=PowerShellToolConfig(           # the native Windows shell tool (see docs/tools.md#powershell)
@@ -280,7 +281,7 @@ The tool runs under the `local` and `windows` sandbox modes (never `wsl` /
 `linux`, whose commands run inside the sandbox) and shares `bash`'s
 safety: approval in review mode, denied in `read_only`, deny-lists, forced
 approval under `allowed_paths` in `local` mode, `bash_default_timeout` /
-`command_timeout`, `max_output_chars`.
+`command_timeout`, `max_command_output_chars`.
 
 Example `~/.aar/config.json` for a Windows end user without WSL — local Ollama
 model, native PowerShell, every write and command reviewed, Job Object + Low

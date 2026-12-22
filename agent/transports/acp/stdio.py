@@ -1003,7 +1003,8 @@ class AarAcpAgent:
                     )
                 )
                 _content, _raw_output = _build_tool_result_content(
-                    event.tool_name,
+                    # An image read by read_file is no text resource.
+                    "" if event.images else event.tool_name,
                     _tc_args.get(tc_id, {}),
                     event.output,
                     event.is_error,

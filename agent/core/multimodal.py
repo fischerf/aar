@@ -143,6 +143,25 @@ def image_block_from_base64(data: str, mime: str) -> ImageURLBlock:
     return ImageURLBlock(image_url=ImageURL(url=f"data:{mime};base64,{data}"))
 
 
+def image_file_mime(path: Path) -> str | None:
+    """MIME type if *path* is an image a model can see (:data:`TOOL_IMAGE_MIMES`).
+
+    Goes by the first bytes, not the file name: a provider rejects the whole
+    request when the data does not match the declared type.
+    """
+    with path.open("rb") as f:
+        start = f.read(12)
+    if start.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if start.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if start.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if start[:4] == b"RIFF" and start[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 def split_data_uri(url: str) -> tuple[str, str] | None:
     """Return ``(mime, base64_payload)`` for a ``data:`` URI, else ``None``."""
     if not url.startswith("data:") or "," not in url:

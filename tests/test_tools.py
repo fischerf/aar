@@ -9,7 +9,7 @@ import pytest
 
 from agent.core.config import SafetyConfig, ToolConfig
 from agent.core.events import ToolCall
-from agent.tools.execution import ToolExecutor
+from agent.tools.execution import ToolExecutor, _shorten_output
 from agent.tools.registry import ToolRegistry, _infer_schema
 from agent.tools.schema import SideEffect, ToolSpec
 
@@ -417,6 +417,52 @@ class TestToolExecution:
         results = await executor.execute([tc])
         assert len(results[0].output) < 200
         assert "truncated" in results[0].output.lower()
+
+    @staticmethod
+    async def _long_output(config: ToolConfig, *, command: bool) -> str:
+        reg = ToolRegistry()
+        text = "".join(f"line {i}\n" for i in range(1000)) + "ERROR: 1 test failed"
+        reg.add(ToolSpec(name="t", description="d", handler=lambda: text, command_output=command))
+        executor = ToolExecutor(reg, config, SafetyConfig())
+        [result] = await executor.execute([ToolCall(tool_name="t", tool_call_id="1", arguments={})])
+        return result.output
+
+    @pytest.mark.asyncio
+    async def test_long_output_keeps_start_and_end_in_whole_lines(self):
+        output = await self._long_output(ToolConfig(max_output_chars=1000), command=False)
+        lines = output.splitlines()
+        assert lines[0] == "line 0" and lines[-1] == "ERROR: 1 test failed"
+        [gap] = [i for i, line in enumerate(lines) if line.startswith("... (truncated: ")]
+        before, after = lines[gap - 1], lines[gap + 1]
+        assert before == f"line {gap - 1}"
+        assert after == f"line {1000 - (len(lines) - gap - 2)}"
+        assert len(output) < 1100
+
+    def test_very_long_line_is_cut_inside(self):
+        text = "header\n" + "a" * 5000 + "b" * 5000 + "\nExit code: 1"
+        output = _shorten_output(text, 1000)
+        assert output.startswith("header\naaa") and output.endswith("bbb\nExit code: 1")
+        assert 1000 < len(output) < 1100
+
+    @pytest.mark.asyncio
+    async def test_command_output_has_its_own_limit(self):
+        config = ToolConfig(max_output_chars=5000, max_command_output_chars=1000)
+        assert len(await self._long_output(config, command=True)) < 1100
+        assert 4900 < len(await self._long_output(config, command=False)) < 5100
+        no_own = config.model_copy(update={"max_command_output_chars": 0})
+        assert len(await self._long_output(no_own, command=True)) > 4900
+        lower = config.model_copy(update={"max_output_chars": 500})
+        assert len(await self._long_output(lower, command=True)) < 600
+
+    def test_shell_tools_return_command_output(self):
+        from agent.tools.builtin.filesystem import register_filesystem_tools
+        from agent.tools.builtin.shell import register_shell_tools
+
+        reg = ToolRegistry()
+        register_shell_tools(reg)
+        register_filesystem_tools(reg)
+        assert reg.get("bash").command_output
+        assert not reg.get("read_file").command_output
 
     @pytest.mark.asyncio
     async def test_tool_with_no_handler(self):

@@ -235,6 +235,7 @@ def register_acp_terminal_tool(
             },
             side_effects=[SideEffect.EXECUTE],
             requires_approval=False,
+            command_output=True,
             handler=acp_terminal,
         )
     )

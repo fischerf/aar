@@ -328,6 +328,7 @@
     "bash_default_timeout": 120,
     "command_timeout": 300,
     "max_output_chars": 50000,
+    "max_command_output_chars": 16000,
     "powershell": {
       "executable": "auto",
       "fallback_for_bash": true

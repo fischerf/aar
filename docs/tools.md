@@ -27,6 +27,10 @@ Read a file and return its contents with line numbers.
 preview instead of dumping the entire file. This prevents accidental context
 flooding. Use `start_line` / `end_line` to read the specific section you need.
 
+**Images:** a PNG, JPEG, GIF or WebP file (recognised by its content) is returned
+as an image. A model with vision (`supports_vision`) sees it; any other model gets
+a one-line placeholder. Size limit and history: [MCP images](mcp.md#images).
+
 ### `write_file`
 
 Write content to a file, creating parent directories as needed.
@@ -130,8 +134,8 @@ writes bash, so the description tells it to use PowerShell syntax
 - **Result:** stdout, then `STDERR:` and `Exit code: N` like `bash`. The exit
   code follows the last statement (`0` if it succeeded, else the last native
   `$LASTEXITCODE`, else `1`; `exit N` wins). Output is formatted at 4096
-  columns and right-trimmed, CRLF becomes LF, and `max_output_chars` truncates
-  it like any tool result.
+  columns and right-trimmed, CRLF becomes LF, and `max_command_output_chars`
+  limits it as for `bash`.
 - **Timeout:** the whole process tree is killed (`taskkill /T`, and the Job
   Object in `windows` mode).
 - **Sandbox modes:** registered under `local` and `windows` (Job Object + Low
@@ -340,6 +344,7 @@ In `config.json`:
     "bash_default_timeout": 120,
     "command_timeout": 300,
     "max_output_chars": 50000,
+    "max_command_output_chars": 16000,
     "keep_recent_images": 3,
     "max_image_bytes": 3750000,
     "powershell": {
@@ -350,8 +355,16 @@ In `config.json`:
 }
 ```
 
-`keep_recent_images` and `max_image_bytes` apply to images a tool returns (an
-MCP `screenshot`, or a `ToolOutput` from your own tool); see
+A tool result longer than `max_output_chars` keeps its start (30 %) and its end
+(70 %), where builds and tests report what failed; a line in between says how much
+is missing. Output of `bash`, `powershell` and `acp_terminal` is cut at
+`max_command_output_chars` (default 16,000; `0` = only `max_output_chars`), because
+it stays in the context for every later step. In your own tool, set
+`ToolSpec.command_output=True` to use that limit.
+
+`keep_recent_images` and `max_image_bytes` apply to images a tool returns
+(`read_file` on an image, an MCP `screenshot`, or a `ToolOutput` from your own
+tool); see
 [MCP images](mcp.md#images).
 
 On Windows, list `"powershell"` (instead of, or next to, `"bash"`) to get the

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 from pathlib import Path
 
+from agent.core.multimodal import format_size, image_block_from_base64, image_file_mime
 from agent.tools.registry import ToolRegistry
-from agent.tools.schema import SideEffect, ToolSpec
+from agent.tools.schema import SideEffect, ToolOutput, ToolSpec
 
 # Extensions that must keep LF line-endings even on Windows (WSL compat)
 _LF_EXTENSIONS = frozenset(
@@ -97,7 +99,7 @@ def _build_outline(lines: list[str], max_entries: int = 60) -> str:
 def register_filesystem_tools(registry: ToolRegistry) -> None:
     """Register all filesystem tools into the given registry."""
 
-    async def read_file(path: str, start_line: int = 0, end_line: int = 0) -> str:
+    async def read_file(path: str, start_line: int = 0, end_line: int = 0) -> str | ToolOutput:
         """Read a file and return its contents with line numbers.
 
         When *start_line* / *end_line* are provided, only that slice is returned
@@ -106,10 +108,19 @@ def register_filesystem_tools(registry: ToolRegistry) -> None:
         For files exceeding 500 lines with no line range specified, an outline
         summary is returned instead of the full content, showing line counts and
         a hint to use start_line/end_line.
+
+        An image is returned as an image, which only vision models get to see.
         """
         p = Path(path).resolve()
         if not p.is_file():
             raise FileNotFoundError(f"File not found: {p}")
+        mime = image_file_mime(p)
+        if mime:
+            raw = p.read_bytes()
+            return ToolOutput(
+                text=f"[image: {mime}, {format_size(len(raw))}] {p}",
+                images=[image_block_from_base64(base64.b64encode(raw).decode("ascii"), mime)],
+            )
         content = p.read_text(encoding="utf-8", errors="replace")
         lines = content.splitlines(keepends=True)
         total = len(lines)
@@ -200,7 +211,8 @@ def register_filesystem_tools(registry: ToolRegistry) -> None:
             name="read_file",
             description=(
                 "Read a file and return its contents with line numbers. "
-                "Large files (>500 lines) return a preview — use start_line/end_line to read sections."
+                "Large files (>500 lines) return a preview — use start_line/end_line to read sections. "
+                "Opens images too (PNG, JPEG, GIF, WebP) if you can see images."
             ),
             prompt_snippet=(
                 "Read file contents (supports line ranges; large files return a preview)"

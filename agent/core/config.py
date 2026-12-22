@@ -393,7 +393,12 @@ class ToolConfig(BaseModel):
     # Should be >= bash_default_timeout; 0 disables the outer guard.
     # Individual tools may override it with ``ToolSpec.timeout_s``.
     command_timeout: int = 300
+    # Longest tool result in characters. A longer one keeps its start and its
+    # end, where builds and tests report what failed.
     max_output_chars: int = 50_000
+    # Lower limit for command output (bash, powershell, acp_terminal), which
+    # stays in the context for every later step; 0 = only ``max_output_chars``.
+    max_command_output_chars: int = Field(default=16_000, ge=0)
     # Images returned by tools (e.g. an MCP ``screenshot``) go to vision models.
     # Only the images of the ``keep_recent_images`` most recent tool results
     # that returned any keep their data in the session (context and saved

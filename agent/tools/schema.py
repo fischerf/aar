@@ -57,6 +57,10 @@ class ToolSpec(BaseModel):
     # every tool in the process.
     timeout_s: int | None = None
 
+    # True for tools that return the output of a command: the executor also
+    # applies ``ToolConfig.max_command_output_chars``.
+    command_output: bool = False
+
     # One-line summary shown in the system prompt's "Available tools" section.
     prompt_snippet: str = ""
     # Conditional guidelines injected into the system prompt when this tool is active.
