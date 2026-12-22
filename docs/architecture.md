@@ -384,7 +384,7 @@ Events are Pydantic models — fully serializable and type-safe. Subscribe with 
 
 `SessionStore` (`agent/memory/session_store.py`) saves sessions as JSONL files:
 
-- One JSON line per event
+- One JSON line per event, without the `StreamChunk`s of finished responses
 - Session metadata (ID, state, step count) in the first line
 - Resumable: load a session, pass it to `agent.run()`, continue where you left off
 - Compactable: `store.compact(session_id, max_events=200)` trims old events

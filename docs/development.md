@@ -336,7 +336,7 @@ yourself.
 
 ## Sessions and persistence
 
-Sessions are automatically saved as JSONL files. Every event (messages, tool calls, results, metadata) is persisted. Each session carries a `session_id`, a `run_id` (refreshed on resume), and a `trace_id` (stable for the lifetime of the session object).
+Sessions are automatically saved as JSONL files. Every event (messages, tool calls, results, metadata) is persisted, except the stream chunks of finished responses, whose text is in the message itself; a response that was cut off keeps its text as one chunk. Each session carries a `session_id`, a `run_id` (refreshed on resume), and a `trace_id` (stable for the lifetime of the session object).
 
 ```python
 from agent import Agent

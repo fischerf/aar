@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`aar run` tells the model that nobody will answer** — it makes assumptions and finishes the
   task instead of ending with a question. `AgentConfig.unattended` does the same in your own
   code. See [docs/configuration.md](docs/configuration.md#configurable-system-prompt).
+- **Much smaller session files** — the stream chunks of finished responses are no longer saved;
+  their text is in the message itself. A response that was cut off keeps its text. See
+  [docs/development.md](docs/development.md#sessions-and-persistence).
 - **Default rules ask for real evidence** — `config/rules/rules.md` no longer calls a test that
   exits with 0 "enough evidence". The agent names the check that failed before its change and
   passes now, never bends a test or reference to make a check pass, and stops when a required

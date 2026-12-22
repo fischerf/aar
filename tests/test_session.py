@@ -10,10 +10,12 @@ import pytest
 from agent.core.events import (
     AssistantMessage,
     ContentBlock,
+    ErrorEvent,
     ImageURL,
     ImageURLBlock,
     ReasoningBlock,
     StopReason,
+    StreamChunk,
     TextBlock,
     ToolCall,
     ToolResult,
@@ -908,3 +910,62 @@ class TestTruncateOldToolResults:
         # First two are old but short — should NOT be truncated
         assert result[1]["content"][0]["content"] == "short"
         assert result[2]["content"][0]["content"] == "also short"
+
+
+# ---------------------------------------------------------------------------
+# Stream chunks are not saved twice
+# ---------------------------------------------------------------------------
+
+
+class TestStreamChunksInStore:
+    @staticmethod
+    def _saved(tmp_path, *events) -> list:
+        session = Session()
+        for event in events:
+            session.append(event)
+        before = list(session.events)
+        store = SessionStore(tmp_path)
+        store.save(session)
+        assert session.events == before  # the live session keeps its chunks
+        return store.load(session.session_id).events
+
+    def test_finished_response_is_saved_without_chunks(self, tmp_path):
+        saved = self._saved(
+            tmp_path,
+            UserMessage(content="hi"),
+            StreamChunk(reasoning_text="think"),
+            StreamChunk(text="Hel"),
+            StreamChunk(text="lo"),
+            StreamChunk(finished=True),
+            ReasoningBlock(content="think"),
+            ToolCall(tool_name="t", tool_call_id="1"),
+            AssistantMessage(content="Hello"),
+        )
+        assert [e.type.value for e in saved] == [
+            "user_message",
+            "reasoning",
+            "tool_call",
+            "assistant_message",
+        ]
+
+    @pytest.mark.parametrize(
+        "next_event", [ErrorEvent(message="x"), UserMessage(content="x"), None]
+    )
+    def test_cut_off_response_keeps_its_text_as_one_chunk(self, tmp_path, next_event):
+        saved = self._saved(
+            tmp_path,
+            AssistantMessage(content="earlier"),
+            StreamChunk(reasoning_text="let me "),
+            StreamChunk(reasoning_text="see"),
+            StreamChunk(text="The ans"),
+            StreamChunk(finished=True),
+            *([next_event] if next_event else []),
+        )
+        chunk = saved[1]
+        assert isinstance(chunk, StreamChunk)
+        assert (chunk.reasoning_text, chunk.text, chunk.finished) == ("let me see", "The ans", True)
+        assert len(saved) == (3 if next_event else 2)
+
+    def test_stream_without_text_leaves_nothing(self, tmp_path):
+        saved = self._saved(tmp_path, StreamChunk(finished=True), ErrorEvent(message="down"))
+        assert [e.type.value for e in saved] == ["error"]

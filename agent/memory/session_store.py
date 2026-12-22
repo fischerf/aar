@@ -9,9 +9,16 @@ import re
 import threading
 import weakref
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Iterator
 
-from agent.core.events import Event, deserialize_event
+from agent.core.events import (
+    AssistantMessage,
+    ErrorEvent,
+    Event,
+    StreamChunk,
+    UserMessage,
+    deserialize_event,
+)
 from agent.core.session import Session
 
 logger = logging.getLogger(__name__)
@@ -50,6 +57,36 @@ def validate_session_id(session_id: str) -> str:
     return session_id
 
 
+def _events_to_save(events: Iterable[Event]) -> Iterator[Event]:
+    """*events* without the token-by-token copies of finished responses.
+
+    The text of a finished response is in its ``AssistantMessage`` and
+    ``ReasoningBlock``. One that was cut off (cancelled, provider error, saved
+    while streaming) exists only in its chunks; these are joined into one.
+    """
+    chunks: list[StreamChunk] = []
+
+    def unfinished() -> Iterator[Event]:
+        text = "".join(c.text for c in chunks)
+        reasoning = "".join(c.reasoning_text for c in chunks)
+        if text or reasoning:
+            yield chunks[0].model_copy(
+                update={"text": text, "reasoning_text": reasoning, "finished": chunks[-1].finished}
+            )
+        chunks.clear()
+
+    for event in events:
+        if isinstance(event, StreamChunk):
+            chunks.append(event)
+            continue
+        if isinstance(event, AssistantMessage):
+            chunks.clear()
+        elif isinstance(event, (ErrorEvent, UserMessage)):
+            yield from unfinished()
+        yield event
+    yield from unfinished()
+
+
 class SessionStore:
     """Persists sessions as JSONL files."""
 
@@ -63,6 +100,8 @@ class SessionStore:
 
     def save(self, session: Session) -> Path:
         """Save a session to a JSONL file. Each line is one event.
+
+        Stream chunks of finished responses are left out (:func:`_events_to_save`).
 
         Writes to a sibling ``.jsonl.tmp`` file and atomically ``os.replace``
         it into place so a crash mid-write can never leave the canonical
@@ -89,7 +128,7 @@ class SessionStore:
         with _get_session_lock(session.session_id):
             with open(tmp_path, "w", encoding="utf-8") as f:
                 f.write(json.dumps(header) + "\n")
-                for event in session.events:
+                for event in _events_to_save(session.events):
                     f.write(event.model_dump_json() + "\n")
                 f.flush()
                 try:
