@@ -793,6 +793,8 @@ def run(
         config.trust_project_extensions = True
     _apply_logging(config)
 
+    config.unattended = True
+
     async def _do(agent: Agent) -> None:
         agent.on_event(_make_event_handler(verbose))
         store = SessionStore(config.session_dir)

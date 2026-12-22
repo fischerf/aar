@@ -4,9 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent.core.config import build_system_prompt
+from typer.testing import CliRunner
+
+from agent.core.agent import Agent
+from agent.core.config import UNATTENDED_PROMPT, AgentConfig, build_system_prompt
 from agent.tools.registry import ToolRegistry
 from agent.tools.schema import ToolSpec
+from agent.transports import cli
+from tests.conftest import MockProvider
 
 # ---------------------------------------------------------------------------
 # ToolSpec — prompt_snippet and prompt_guidelines defaults
@@ -282,3 +287,36 @@ class TestBuiltinToolSnippets:
         guidelines = reg.get_prompt_guidelines()
         assert len(guidelines) >= 1
         assert any("grep" in g for g in guidelines)
+
+
+# ---------------------------------------------------------------------------
+# One-shot runs (``aar run``)
+# ---------------------------------------------------------------------------
+
+
+class TestUnattendedPrompt:
+    def test_hint_is_the_last_layer_and_off_by_default(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        rules = tmp_path / ".agent" / "rules.md"
+        rules.parent.mkdir()
+        rules.write_text("Ask when unsure.")
+        assert build_system_prompt().endswith("Ask when unsure.")
+        assert build_system_prompt(unattended=True).endswith(UNATTENDED_PROMPT)
+
+    def test_agent_uses_the_config(self):
+        for unattended in (False, True):
+            config = AgentConfig(unattended=unattended)
+            assert (UNATTENDED_PROMPT in config.system_prompt) is unattended
+            agent = Agent(config=config, provider=MockProvider())
+            assert (UNATTENDED_PROMPT in agent.config.system_prompt) is unattended
+
+    def test_only_aar_run_sets_it(self, monkeypatch):
+        seen = {}
+
+        async def fake(_factory, config, *_args, **_kwargs):
+            seen[command] = config.unattended
+
+        monkeypatch.setattr(cli, "_run_with_mcp", fake)
+        for command, args in (("run", ["run", "do it"]), ("chat", ["chat"])):
+            assert CliRunner().invoke(cli.app, args).exit_code == 0
+        assert seen == {"run": True, "chat": False}

@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build or test run was lost. Now the start and the end stay. Command output has its own,
   lower limit, `tools.max_command_output_chars` (16,000 characters; before: 50,000 as for all
   tools). See [docs/tools.md](docs/tools.md#configuration).
+- **`aar run` tells the model that nobody will answer** — it makes assumptions and finishes the
+  task instead of ending with a question. `AgentConfig.unattended` does the same in your own
+  code. See [docs/configuration.md](docs/configuration.md#configurable-system-prompt).
 - **Default rules ask for real evidence** — `config/rules/rules.md` no longer calls a test that
   exits with 0 "enough evidence". The agent names the check that failed before its change and
   passes now, never bends a test or reference to make a check pass, and stops when a required

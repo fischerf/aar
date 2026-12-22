@@ -681,6 +681,7 @@ By default, the system prompt is assembled automatically from these layers (all 
 | 7 | **Project guide** | `AGENTS.md`, else `CLAUDE.md`, in the working directory | The guide many projects already keep for coding agents (see below) |
 | 8 | **Project rules** | `<project_rules_dir>/rules.md` | Project-specific instructions (checked into git) |
 | 9 | **Project drop-ins** | `<project_rules_dir>/rules.d/*.md` (sorted) | Per-contributor or per-machine overrides; can be gitignored |
+| 10 | **One-shot** | built-in, only for `aar run` (`unattended`) | Nobody answers during the run: make assumptions instead of asking, finish the task, report what was assumed |
 
 `AAR_NO_GLOBAL_RULES=1` leaves out layers 4 and 5 — for an embedding app whose own rules replace the
 CLI's coding-agent rules. Missing files are skipped; the layers are concatenated in order, separated by
@@ -715,6 +716,9 @@ rest. `project_doc_files` names other files or switches it off:
 ```
 
 `[]` loads no guide. This is useful for models with a small context window.
+
+**One-shot runs** — `aar run` sets `unattended`, which adds layer 10. When you run `Agent` from your own
+code without anyone to answer, set `AgentConfig(unattended=True)`. Approval prompts are not affected.
 
 **Project rules** — create `<project_rules_dir>/rules.md` (default `.agent/rules.md`) for instructions specific to the current repo:
 

@@ -216,6 +216,7 @@ class Agent:
             skills_text=skills_text,
             shell_tools=sorted(SHELL_TOOL_NAMES & set(self.registry.names())),
             project_doc_files=self.config.project_doc_files,
+            unattended=self.config.unattended,
         )
 
     def on_event(self, callback: Callable[[Event], Any]) -> None:
