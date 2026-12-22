@@ -69,6 +69,7 @@ config = AgentConfig(
         enabled=False,                             # True triggers an extra LLM summarisation call when context fills up
         reserve_tokens=16_384,                     # tokens reserved for the next response
         keep_recent_tokens=20_000,                 # tokens of recent context to preserve verbatim
+        summarize_in_conversation=False,           # True asks for the summary inside the running conversation (reuses the server's prompt cache)
         truncate_old_results=False,                # True truncates large tool outputs in older messages; breaks the prompt/KV cache each step
         truncate_keep_recent=6,                    # number of recent tool results never truncated
         truncate_max_chars=500,                    # cap on truncated output length
@@ -558,6 +559,20 @@ context is over the threshold although the recent messages fit in
 **The summary request fits the window.** Long tool arguments are shortened like
 tool results, and when the conversation is still too long for
 `context_window - max(reserve_tokens, max_tokens)`, its middle is left out.
+
+**Local servers: `summarize_in_conversation`.** By default the summary is a
+request of its own: a shortened copy of the older messages with its own system
+prompt. A server that keeps one conversation in its KV cache (llama.cpp and
+similar engines) has to read all of that. With `"summarize_in_conversation": true`
+aar sends the running conversation unchanged (same system prompt, tools and
+reasoning effort) and asks for the summary in one more message, so the server
+reads only that message. The model also sees the full tool results instead of
+shortened ones. aar falls back to the separate request when less than half of
+`reserve_tokens` is free, after a context overflow, and when the model answers
+with a tool call or a cut-off text. Leave it off for providers without a prompt
+cache: the full history costs more input tokens than the shortened copy.
+It needs `reasoning_history: "all"` on models whose template drops earlier
+reasoning after a new user message; otherwise it works, but reuses less.
 
 **When the window overflows anyway** (the provider rejects the prompt, or a
 response stops at the window with a tool call without arguments), the loop

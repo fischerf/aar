@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exists in the working directory, before `.agent/rules.md`. Until now the model saw it
   only when the task mentioned it. `project_doc_files` names other files, `[]` switches it
   off. See [docs/configuration.md](docs/configuration.md#configurable-system-prompt).
+- **Faster compaction on local servers** — `compaction.summarize_in_conversation: true` asks
+  for the summary inside the running conversation, so a server with a KV cache does not read
+  the history again. Off by default. See
+  [docs/configuration.md](docs/configuration.md#context-compaction).
 
 ### Changed
 - **Default rules ask for real evidence** — `config/rules/rules.md` no longer calls a test that

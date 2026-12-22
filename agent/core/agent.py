@@ -433,9 +433,13 @@ class Agent:
         Returns ``None`` when there is nothing to compact yet. Exceptions from
         the summary call are raised after a ``failed`` event.
         """
-        from agent.core.compaction import compact_session
+        from agent.core.compaction import compact_session, estimate_overhead_tokens
+        from agent.core.loop_helpers import reasoning_for_history
 
         self.last_session = session
+        # What the loop sends besides the messages: the estimate counts it, and
+        # a summary inside the conversation needs the identical request.
+        tool_schemas = self.registry.to_provider_schemas() or None
         return await compact_session(
             session,
             self.provider,
@@ -444,6 +448,10 @@ class Agent:
             force=True,
             instructions=instructions,
             emit=self.emit,
+            include_reasoning=reasoning_for_history(self.provider),
+            overhead_tokens=estimate_overhead_tokens(self.config.system_prompt, tool_schemas),
+            system_prompt=self.config.system_prompt,
+            tool_schemas=tool_schemas,
         )
 
     async def chat(

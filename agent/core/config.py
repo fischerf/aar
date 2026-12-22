@@ -633,6 +633,10 @@ class CompactionConfig(BaseModel):
     enabled: bool = False  # opt-in — triggers an extra LLM call per compaction
     reserve_tokens: int = 16_384  # tokens reserved for the next response
     keep_recent_tokens: int = 20_000  # tokens of recent context to preserve verbatim
+    # Ask for the summary inside the running conversation, so a server with a
+    # prompt (KV) cache does not read the history again. Off by default: without
+    # such a cache the full history costs more input than the shortened copy.
+    summarize_in_conversation: bool = False
     # Off by default: truncation rewrites an older tool result every step,
     # which invalidates the provider's prefix/KV cache from that point on
     # (local llama.cpp/Ollama re-prefills tens of thousands of tokens).
