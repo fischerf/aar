@@ -187,7 +187,7 @@ also skipped.
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `regex` | string | yes | — | Python `re` regex pattern |
-| `include_pattern` | string | no | `""` | Glob to restrict which files are searched (e.g. `**/*.py`) |
+| `include_pattern` | string | no | `""` | Glob to restrict which files are searched (e.g. `**/*.py`, `src/**/*.{ts,tsx}`) |
 | `case_sensitive` | boolean | no | `false` | Whether the match is case-sensitive |
 | `max_results` | integer | no | 50 | Maximum matching lines to return |
 
@@ -207,7 +207,7 @@ Applies the same directory-skipping rules as `grep`.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `glob_pattern` | string | yes | — | Glob pattern (e.g. `**/*.py`, `*.md`, `src/**/*.ts`) |
+| `glob_pattern` | string | yes | — | Glob pattern (e.g. `**/*.py`, `*.md`, `src/**/*.{ts,tsx}`); `{a,b}` matches either |
 | `max_results` | integer | no | 200 | Maximum file paths to return |
 
 **Side effects:** READ

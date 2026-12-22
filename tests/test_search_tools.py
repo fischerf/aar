@@ -207,6 +207,28 @@ class TestFindFiles:
         assert "Found" in result
 
     @pytest.mark.asyncio
+    async def test_brace_alternatives(self, tmp_path, monkeypatch):
+        for name in ("a.ts", "b.tsx", "c.js", "sub/d.ts", "sub/{id}.md"):
+            path = tmp_path / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("needle\n")
+        monkeypatch.chdir(tmp_path)
+        reg = _make_registry_with_search()
+        find, grep = reg.get("find_files").handler, reg.get("grep").handler
+
+        async def found(pattern: str) -> list[str]:
+            return [Path(p).as_posix() for p in (await find(pattern)).splitlines()[1:]]
+
+        assert await found("**/*.{ts,tsx}") == ["a.ts", "b.tsx", "sub/d.ts"]
+        assert await found("{a,c,sub/d}.{ts,js}") == ["a.ts", "c.js", "sub/d.ts"]
+        assert await found("*.{t{s,sx},js}") == ["a.ts", "b.tsx", "c.js", "sub/d.ts"]
+        assert await found("*.{ts,ts}") == ["a.ts", "sub/d.ts"]
+        assert await found("**/{id}.md") == ["sub/{id}.md"]
+        assert "Found 3 matches" in await grep("needle", include_pattern="*.{js,tsx,md}")
+        with pytest.raises(ValueError, match="Too many"):
+            await find("{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}")
+
+    @pytest.mark.asyncio
     async def test_find_files_specific_name(self, tmp_path, monkeypatch):
         _create_project(tmp_path)
         monkeypatch.chdir(tmp_path)

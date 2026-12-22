@@ -32,6 +32,36 @@ _SKIP_DIRS = {
 _MAX_FILE_SIZE = 2_000_000  # 2 MB
 
 
+_BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
+# Each alternative is a separate walk through the tree.
+_MAX_GLOB_ALTERNATIVES = 32
+
+
+def _expand_braces(pattern: str) -> list[str]:
+    """Expand ``{a,b}`` as a shell does: ``*.{ts,tsx}`` gives ``*.ts`` and ``*.tsx``.
+
+    :mod:`pathlib` has no such syntax. Braces without a comma stay literal.
+    """
+    done: list[str] = []
+    todo = [pattern]
+    while todo:
+        current = todo.pop()
+        group = _BRACES.search(current)
+        if group is None:
+            done.append(current)
+            continue
+        before, after = current[: group.start()], current[group.end() :]
+        todo += [before + part + after for part in group[1].split(",")]
+        if len(done) + len(todo) > _MAX_GLOB_ALTERNATIVES:
+            raise ValueError(f"Too many {{a,b}} alternatives in glob pattern: {pattern}")
+    return done
+
+
+def _rglob(root: Path, pattern: str) -> list[Path]:
+    """Sorted matches of *pattern* below *root*, with ``{a,b}`` support."""
+    return sorted({path for p in _expand_braces(pattern) for path in root.rglob(p)})
+
+
 def _iter_files(root: Path, include_pattern: str = "") -> list[Path]:
     """Walk *root* recursively, skipping hidden/generated dirs and large files.
 
@@ -42,7 +72,7 @@ def _iter_files(root: Path, include_pattern: str = "") -> list[Path]:
 
     if include_pattern:
         # Use Path.rglob which already handles ** patterns
-        for candidate in sorted(root.rglob(include_pattern)):
+        for candidate in _rglob(root, include_pattern):
             if not candidate.is_file():
                 continue
             rel_parts = candidate.relative_to(root).parts
@@ -153,7 +183,7 @@ def register_search_tools(registry: ToolRegistry) -> None:
         """
         cwd = Path.cwd()
 
-        raw_matches = sorted(cwd.rglob(glob_pattern))
+        raw_matches = _rglob(cwd, glob_pattern)
         files: list[str] = []
         for m in raw_matches:
             if not m.is_file():
@@ -214,7 +244,7 @@ def register_search_tools(registry: ToolRegistry) -> None:
                         "type": "string",
                         "description": (
                             "Optional glob to restrict which files are searched, "
-                            "e.g. '**/*.py' or 'src/**/*.ts'. Default: all files."
+                            "e.g. '**/*.py' or 'src/**/*.{ts,tsx}'. Default: all files."
                         ),
                         "default": "",
                     },
@@ -258,7 +288,7 @@ def register_search_tools(registry: ToolRegistry) -> None:
                     "glob_pattern": {
                         "type": "string",
                         "description": (
-                            "Glob pattern to match file paths, e.g. '**/*.py' or '*.md'."
+                            "Glob pattern to match file paths, e.g. '**/*.py' or '*.{md,txt}'."
                         ),
                     },
                     "max_results": {

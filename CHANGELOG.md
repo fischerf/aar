@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`read_file` opens images** — a PNG, JPEG, GIF or WebP file reaches a model with vision as
   an image; other models get a one-line placeholder. Until now every model got the bytes as
   garbled text. See [docs/tools.md](docs/tools.md#read_file).
+- **`{a,b}` in glob patterns** — `find_files` and the `include_pattern` of `grep` accept
+  `**/*.{ts,tsx}`. Until now such a pattern found nothing. See
+  [docs/tools.md](docs/tools.md#find_files).
 
 ### Changed
 - **Long tool output keeps its end** — only the start survived, so the error at the end of a
