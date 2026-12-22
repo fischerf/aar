@@ -32,10 +32,12 @@ from agent.core.events import (
     Event,
     ProviderMeta,
     ReasoningBlock,
+    StopReason,
     ToolCall,
     ToolResult,
     UserMessage,
 )
+from agent.providers.errors import is_context_overflow
 
 if TYPE_CHECKING:
     from agent.core.config import CompactionConfig
@@ -396,6 +398,23 @@ Keep each section concise. Preserve exact file paths, function names, \
 and error messages."""
 
 
+_IN_CONVERSATION_INTRO = """\
+Stop working on the task for a moment. To free up context, the \
+older part of the conversation above will be replaced by the summary you write \
+now, and another LLM continues the work with it. The latest messages stay \
+available word for word, so cover those only briefly.
+
+Do NOT call any tools, do NOT continue the task and do NOT answer open \
+questions. Do not deliberate at length: the format is fixed, just fill it in. \
+ONLY output the structured summary."""
+
+_IN_CONVERSATION_PREVIOUS = """\
+The conversation starts with the summary of an even earlier part, which will be \
+gone as well. Carry over everything in it that is still relevant."""
+
+_CONVERSATION_ABOVE = "The messages above are a conversation to summarize. "
+
+
 # ── Summary Generation ───────────────────────────────────────────────────
 
 
@@ -449,6 +468,83 @@ async def generate_summary(
         system=SUMMARIZATION_SYSTEM_PROMPT,
     )
     return response.content
+
+
+async def generate_summary_in_conversation(
+    messages: list[dict[str, Any]],
+    provider: "Provider",
+    *,
+    system_prompt: str,
+    tool_schemas: list[dict[str, Any]] | None = None,
+    has_previous_summary: bool = False,
+    instructions: str = "",
+) -> str | None:
+    """Ask for the summary as the next message of the running conversation.
+
+    *messages*, *system_prompt* and *tool_schemas* must be what the loop sends:
+    then the server finds the whole conversation in its prompt (KV) cache and
+    reads only the instructions. The reasoning effort stays as it is, because
+    chat templates may put it at the start of the prompt.
+
+    Returns ``None`` when the model gave no usable summary (a tool call, an
+    empty or cut-off answer, or the prompt did not fit) — the caller then uses
+    :func:`generate_summary`.
+    """
+    prompt_parts = [_IN_CONVERSATION_INTRO]
+    if has_previous_summary:
+        prompt_parts.append(_IN_CONVERSATION_PREVIOUS)
+    prompt_parts.append(_INITIAL_PROMPT.removeprefix(_CONVERSATION_ABOVE))
+    if instructions.strip():
+        prompt_parts.append(
+            "The user asked for this compaction with these instructions; follow them "
+            f"when deciding what to keep:\n{instructions.strip()}"
+        )
+    request = {"role": "user", "content": "\n\n".join(prompt_parts)}
+    try:
+        response = await provider.complete(
+            messages=[*messages, request], tools=tool_schemas or None, system=system_prompt
+        )
+    except Exception as exc:
+        if is_context_overflow(exc):
+            logger.info("The summary request does not fit behind the conversation: %s", exc)
+            return None
+        raise
+    if (
+        response.tool_calls
+        or not response.content.strip()
+        or response.stop_reason == StopReason.MAX_TOKENS.value
+    ):
+        logger.info(
+            "No usable summary from the running conversation (stop reason %r, %d tool calls)",
+            response.stop_reason,
+            len(response.tool_calls),
+        )
+        return None
+    return response.content
+
+
+def request_messages(
+    messages: list[dict[str, Any]], provider: "Provider", config: "CompactionConfig"
+) -> list[dict[str, Any]]:
+    """*messages* as the loop sends them: old tool results shortened, no unusable images.
+
+    Shared by the loop and the summary request, which reuses the server's
+    prompt cache only when both render the history identically.
+    """
+    from agent.core.session import strip_tool_result_images, truncate_old_tool_results
+
+    # Age old tool results to reduce context growth
+    if config.truncate_old_results:
+        messages = truncate_old_tool_results(
+            messages,
+            keep_recent=config.truncate_keep_recent,
+            max_chars=config.truncate_max_chars,
+        )
+    # Tool-result images only go to a model that can see them; the
+    # others get the text placeholder plus a note.
+    if not provider.supports_vision:
+        messages = strip_tool_result_images(messages)
+    return messages
 
 
 # ── Session-level Compaction ─────────────────────────────────────────────
@@ -517,6 +613,13 @@ def _summary_max_chars(
     return max(8_000, int(budget * 4 / scale * 0.9))
 
 
+def _room_for_summary(ctx_tokens: int, context_window: int, config: "CompactionConfig") -> bool:
+    """Whether half the reserve is still free for a summary behind the conversation."""
+    if context_window <= 0:
+        return True
+    return ctx_tokens + _SUMMARY_PROMPT_TOKENS + config.reserve_tokens // 2 <= context_window
+
+
 async def compact_session(
     session: "Session",
     provider: "Provider",
@@ -529,6 +632,8 @@ async def compact_session(
     emit: Callable[[Event], None] | None = None,
     include_reasoning: bool | str = False,
     overhead_tokens: int = 0,
+    system_prompt: str | None = None,
+    tool_schemas: list[dict[str, Any]] | None = None,
 ) -> CompactionResult | None:
     """Check if compaction is needed and apply it to the session.
 
@@ -546,6 +651,10 @@ async def compact_session(
     may cut inside the latest turn. *include_reasoning* and *overhead_tokens*
     describe the requests the loop sends (see ``Provider.sends_reasoning``,
     :func:`estimate_overhead_tokens`).
+    *system_prompt* and *tool_schemas* are those of the loop's requests; with
+    ``config.summarize_in_conversation`` the summary is then asked for inside
+    the running conversation (:func:`generate_summary_in_conversation`), else
+    — or when that gives no summary — in a request of its own.
     *instructions* is passed on to the summary prompt. *emit* receives a
     :class:`~agent.core.events.CompactionEvent` when the compaction starts and
     one when it ends (``completed``, ``failed`` or ``cancelled``); on failure
@@ -640,14 +749,32 @@ async def compact_session(
 
     try:
         # Generate structured summary via LLM
-        summary = await generate_summary(
-            messages_to_summarize,
-            provider,
-            reserve_tokens=config.reserve_tokens,
-            previous_summary=previous_summary,
-            instructions=instructions,
-            max_chars=_summary_max_chars(provider, context_window, config, scale, previous_summary),
-        )
+        summary: str | None = None
+        if (
+            config.summarize_in_conversation
+            and system_prompt is not None
+            and not overflow
+            and _room_for_summary(ctx_tokens, context_window, config)
+        ):
+            summary = await generate_summary_in_conversation(
+                request_messages(messages, provider, config),
+                provider,
+                system_prompt=system_prompt,
+                tool_schemas=tool_schemas,
+                has_previous_summary=previous_summary is not None,
+                instructions=instructions,
+            )
+        if summary is None:
+            summary = await generate_summary(
+                messages_to_summarize,
+                provider,
+                reserve_tokens=config.reserve_tokens,
+                previous_summary=previous_summary,
+                instructions=instructions,
+                max_chars=_summary_max_chars(
+                    provider, context_window, config, scale, previous_summary
+                ),
+            )
         if not summary.strip():
             raise RuntimeError("the model returned an empty summary")
     except asyncio.CancelledError:

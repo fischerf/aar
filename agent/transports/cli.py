@@ -793,6 +793,8 @@ def run(
         config.trust_project_extensions = True
     _apply_logging(config)
 
+    config.unattended = True
+
     async def _do(agent: Agent) -> None:
         agent.on_event(_make_event_handler(verbose))
         store = SessionStore(config.session_dir)
@@ -902,6 +904,7 @@ def prompt(
             tool_guidelines=tool_guidelines or None,
             skills_text=skills_text,
             shell_tools=shell_tools,
+            project_doc_files=config.project_doc_files,
         )
         console.print("\n[bold]System prompt layers[/] (assembled in order):\n")
         for i, layer in enumerate(layer_list, 1):
@@ -930,6 +933,7 @@ def prompt(
         tool_guidelines=tool_guidelines or None,
         skills_text=skills_text,
         shell_tools=shell_tools,
+        project_doc_files=config.project_doc_files,
     )
 
     if raw:

@@ -304,7 +304,7 @@ ToolCall → SafetyPolicy.check_tool() → ALLOW → sandbox.run() → ToolResul
                                       → ASK   → ApprovalCallback → approve/deny
 ```
 
-The executor wraps results with timing (`duration_ms`) and enforces output truncation (`max_output_chars`).
+The executor wraps results with timing (`duration_ms`) and shortens long output to its start and end (`max_output_chars`, for commands `max_command_output_chars`).
 
 #### Error-result format
 
@@ -358,7 +358,7 @@ Sandbox implementations:
 | `WindowsSubprocessSandbox` | Windows Job Object (memory/process caps) + Low Integrity Level |
 | `WslDistroSandbox` | Runs commands inside a dedicated WSL2 distro (`wsl -d <distro> -- sh -c <cmd>`) |
 
-The sandbox is selected by `SafetyConfig.sandbox.mode` (`"local"`, `"linux"`, `"windows"`, `"wsl"`, or `"auto"`). All sandboxes return stdout+stderr as a string, capped at `ToolConfig.max_output_chars`. See [Safety](safety.md) for the full mode reference.
+The sandbox is selected by `SafetyConfig.sandbox.mode` (`"local"`, `"linux"`, `"windows"`, `"wsl"`, or `"auto"`). All sandboxes return stdout+stderr as a string, capped at `ToolConfig.max_command_output_chars`. See [Safety](safety.md) for the full mode reference.
 
 ## Event model
 
@@ -384,7 +384,7 @@ Events are Pydantic models — fully serializable and type-safe. Subscribe with 
 
 `SessionStore` (`agent/memory/session_store.py`) saves sessions as JSONL files:
 
-- One JSON line per event
+- One JSON line per event, without the `StreamChunk`s of finished responses
 - Session metadata (ID, state, step count) in the first line
 - Resumable: load a session, pass it to `agent.run()`, continue where you left off
 - Compactable: `store.compact(session_id, max_events=200)` trims old events

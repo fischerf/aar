@@ -252,6 +252,7 @@ def register_powershell_tool(
             },
             side_effects=[SideEffect.EXECUTE],
             timeout_s=cap + TIMEOUT_MARGIN_S,
+            command_output=True,
             handler=powershell,
         )
     )

@@ -695,7 +695,9 @@ class TestExecutorApproval:
             max_output=1000,
         )
         result = await self._run(ex, "Get-Date")
-        assert result.output == "x" * 1000 + "\n... (truncated)"
+        assert result.output == (
+            "x" * 300 + "\n... (truncated: 4000 characters left out here) ...\n" + "x" * 700
+        )
 
 
 # ---------------------------------------------------------------------------

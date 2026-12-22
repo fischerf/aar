@@ -32,6 +32,7 @@ from agent.core.session import (
     prune_tool_result_images,
     strip_tool_result_images,
 )
+from agent.tools.builtin.filesystem import register_filesystem_tools
 from agent.tools.execution import ToolExecutor
 from agent.tools.registry import ToolRegistry
 from agent.tools.schema import ToolOutput, ToolSpec
@@ -150,6 +151,46 @@ class TestExecutor:
         assert "[image omitted: 72 B exceeds tools.max_image_bytes (10 B)]" in tr.output
         assert "[image omitted: unsupported image type image/tiff]" in tr.output
         assert tr.output.startswith("pics")
+
+
+class TestReadFile:
+    async def _read(self, path, config: ToolConfig | None = None) -> ToolResult:
+        reg = ToolRegistry()
+        register_filesystem_tools(reg)
+        ex = ToolExecutor(reg, config or ToolConfig(), SafetyConfig(allowed_paths=[]))
+        call = ToolCall(tool_name="read_file", tool_call_id="t", arguments={"path": str(path)})
+        [result] = await ex.execute([call])
+        return result
+
+    @pytest.mark.parametrize(
+        ("name", "data", "mime"),
+        [
+            ("a.png", PNG_BYTES, "image/png"),
+            ("photo.txt", b"\xff\xd8\xff\xe0" + b"\x00" * 20, "image/jpeg"),
+            ("a.gif", b"GIF89a" + b"\x00" * 20, "image/gif"),
+            ("a.webp", b"RIFF\x10\x00\x00\x00WEBPVP8 ", "image/webp"),
+        ],
+    )
+    async def test_image_is_returned_as_image(self, tmp_path, name, data, mime):
+        path = tmp_path / name
+        path.write_bytes(data)
+        result = await self._read(path)
+        assert not result.is_error
+        assert result.output.startswith(f"[image: {mime}, {len(data)} B] ")
+        [image] = result.images
+        assert split_data_uri(image.image_url.url) == (mime, base64.b64encode(data).decode())
+
+    async def test_text_with_an_image_name_stays_text(self, tmp_path):
+        path = tmp_path / "fake.png"
+        path.write_text("not an image\n")
+        result = await self._read(path)
+        assert result.images == [] and "1\tnot an image" in result.output
+
+    async def test_too_big_image_leaves_a_note(self, tmp_path):
+        path = tmp_path / "a.png"
+        path.write_bytes(PNG_BYTES)
+        result = await self._read(path, ToolConfig(max_image_bytes=10))
+        assert result.images == [] and "exceeds tools.max_image_bytes" in result.output
 
 
 # ---------------------------------------------------------------------------

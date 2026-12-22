@@ -30,7 +30,8 @@ config = AgentConfig(
                                                    # default: "powershell" instead of "bash" on a Windows PC without bash
         bash_default_timeout=120,                  # default seconds when the model omits `timeout` on a bash / powershell call
         command_timeout=300,                       # hard outer per-tool execution limit in seconds; 0 = no limit
-        max_output_chars=50_000,
+        max_output_chars=50_000,                   # longer tool results keep their start and end
+        max_command_output_chars=16_000,           # lower limit for bash / powershell / acp_terminal output; 0 = only max_output_chars
         keep_recent_images=3,                      # tool-result images (e.g. MCP screenshots) kept with data; 0 = none sent (docs/mcp.md#images)
         max_image_bytes=3_750_000,                 # bigger tool images are dropped with a note
         powershell=PowerShellToolConfig(           # the native Windows shell tool (see docs/tools.md#powershell)
@@ -69,6 +70,7 @@ config = AgentConfig(
         enabled=False,                             # True triggers an extra LLM summarisation call when context fills up
         reserve_tokens=16_384,                     # tokens reserved for the next response
         keep_recent_tokens=20_000,                 # tokens of recent context to preserve verbatim
+        summarize_in_conversation=False,           # True asks for the summary inside the running conversation (reuses the server's prompt cache)
         truncate_old_results=False,                # True truncates large tool outputs in older messages; breaks the prompt/KV cache each step
         truncate_keep_recent=6,                    # number of recent tool results never truncated
         truncate_max_chars=500,                    # cap on truncated output length
@@ -279,7 +281,7 @@ The tool runs under the `local` and `windows` sandbox modes (never `wsl` /
 `linux`, whose commands run inside the sandbox) and shares `bash`'s
 safety: approval in review mode, denied in `read_only`, deny-lists, forced
 approval under `allowed_paths` in `local` mode, `bash_default_timeout` /
-`command_timeout`, `max_output_chars`.
+`command_timeout`, `max_command_output_chars`.
 
 Example `~/.aar/config.json` for a Windows end user without WSL — local Ollama
 model, native PowerShell, every write and command reviewed, Job Object + Low
@@ -559,6 +561,20 @@ context is over the threshold although the recent messages fit in
 tool results, and when the conversation is still too long for
 `context_window - max(reserve_tokens, max_tokens)`, its middle is left out.
 
+**Local servers: `summarize_in_conversation`.** By default the summary is a
+request of its own: a shortened copy of the older messages with its own system
+prompt. A server that keeps one conversation in its KV cache (llama.cpp and
+similar engines) has to read all of that. With `"summarize_in_conversation": true`
+aar sends the running conversation unchanged (same system prompt, tools and
+reasoning effort) and asks for the summary in one more message, so the server
+reads only that message. The model also sees the full tool results instead of
+shortened ones. aar falls back to the separate request when less than half of
+`reserve_tokens` is free, after a context overflow, and when the model answers
+with a tool call or a cut-off text. Leave it off for providers without a prompt
+cache: the full history costs more input tokens than the shortened copy.
+It needs `reasoning_history: "all"` on models whose template drops earlier
+reasoning after a new user message; otherwise it works, but reuses less.
+
 **When the window overflows anyway** (the provider rejects the prompt, or a
 response stops at the window with a tool call without arguments), the loop
 compacts and runs the step again — see
@@ -662,8 +678,10 @@ By default, the system prompt is assembled automatically from these layers (all 
 | 4 | **Global rules** | `~/.aar/rules.md` | Who the agent is and how it works — yours to edit (see below) |
 | 5 | **Global drop-ins** | `~/.aar/rules.d/*.md` (sorted) | Environment-specific additions; drop files in without editing the main file |
 | 6 | **Extra rules** | files in `$AAR_EXTRA_RULES` (`os.pathsep`-separated) | Rules from an app that embeds aar (Aar Desktop) |
-| 7 | **Project rules** | `<project_rules_dir>/rules.md` | Project-specific instructions (checked into git) |
-| 8 | **Project drop-ins** | `<project_rules_dir>/rules.d/*.md` (sorted) | Per-contributor or per-machine overrides; can be gitignored |
+| 7 | **Project guide** | `AGENTS.md`, else `CLAUDE.md`, in the working directory | The guide many projects already keep for coding agents (see below) |
+| 8 | **Project rules** | `<project_rules_dir>/rules.md` | Project-specific instructions (checked into git) |
+| 9 | **Project drop-ins** | `<project_rules_dir>/rules.d/*.md` (sorted) | Per-contributor or per-machine overrides; can be gitignored |
+| 10 | **One-shot** | built-in, only for `aar run` (`unattended`) | Nobody answers during the run: make assumptions instead of asking, finish the task, report what was assumed |
 
 `AAR_NO_GLOBAL_RULES=1` leaves out layers 4 and 5 — for an embedding app whose own rules replace the
 CLI's coding-agent rules. Missing files are skipped; the layers are concatenated in order, separated by
@@ -687,6 +705,20 @@ upgrade.
 ```
 
 **Global drop-ins** — place any number of `.md` files in `~/.aar/rules.d/` and they are appended after `rules.md`, sorted by filename. Useful for environment-specific rules (e.g. `10-work-proxy.md`, `20-local-models.md`) without touching the main file.
+
+**Project guide** — aar puts the first of `AGENTS.md` and `CLAUDE.md` that exists in the working
+directory into the prompt, so the model knows it without being told to read it. It comes before the
+project rules, which can override it. Files above 32,000 characters are cut, with a note to read the
+rest. `project_doc_files` names other files or switches it off:
+
+```json
+{ "project_doc_files": ["AGENTS.md", "CLAUDE.md"] }
+```
+
+`[]` loads no guide. This is useful for models with a small context window.
+
+**One-shot runs** — `aar run` sets `unattended`, which adds layer 10. When you run `Agent` from your own
+code without anyone to answer, set `AgentConfig(unattended=True)`. Approval prompts are not affected.
 
 **Project rules** — create `<project_rules_dir>/rules.md` (default `.agent/rules.md`) for instructions specific to the current repo:
 

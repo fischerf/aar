@@ -121,6 +121,45 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+#: Project guides written for coding agents, looked up in the working directory. Only
+#: the first one that exists is loaded: projects that have both usually let one point
+#: to the other.
+DEFAULT_PROJECT_DOC_FILES = ("AGENTS.md", "CLAUDE.md")
+#: Longer guides are cut in the prompt; the model reads the rest with ``read_file``.
+PROJECT_DOC_MAX_CHARS = 32_000
+
+
+def _project_doc_layer(names: Sequence[str]) -> PromptLayer | None:
+    """Layer for the project guide (``AGENTS.md`` / ``CLAUDE.md``); None when switched off."""
+    if not names:
+        return None
+    for name in names:
+        path = Path.cwd() / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8-sig", errors="replace").strip()
+        if not text:
+            continue
+        note = "complete, no need to read it again"
+        if len(text) > PROJECT_DOC_MAX_CHARS:
+            total = len(text)
+            text = text[:PROJECT_DOC_MAX_CHARS].rstrip()
+            note = f"first {len(text)} of {total} characters; read the file for the rest"
+        return PromptLayer(
+            "project-doc", str(path), path, f"Project guide from {name} ({note}):\n\n{text}", True
+        )
+    return PromptLayer("project-doc", " / ".join(names), Path.cwd() / names[0], "", False)
+
+
+#: Last layer of an unattended run (``aar run``), so that it wins over rules about asking.
+UNATTENDED_PROMPT = """\
+One-shot run: nobody reads along, and no further user message will come.
+- Do not end with a question or an offer, and do not leave steps of the task to the user. Where \
+details are missing, make a reasonable assumption, do the work and name the assumption in your report.
+- Set up what the task needs (files, settings, services) yourself.
+- Leave out only what would destroy data or go beyond the task, and say so in the report."""
+
+
 class PromptLayer:
     """One contributing layer of the assembled system prompt."""
 
@@ -143,6 +182,8 @@ def _collect_layers(
     tool_guidelines: list[str] | None = None,
     skills_text: str | None = None,
     shell_tools: Sequence[str] | None = None,
+    project_doc_files: Sequence[str] = DEFAULT_PROJECT_DOC_FILES,
+    unattended: bool = False,
 ) -> list[PromptLayer]:
     """Return all prompt layers in assembly order, including missing ones."""
     layers: list[PromptLayer] = []
@@ -207,6 +248,11 @@ def _collect_layers(
         text = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
         layers.append(PromptLayer("extra", str(path), path, text, bool(text)))
 
+    # Before the project rules, so that .agent/rules.md can override it.
+    project_doc = _project_doc_layer(project_doc_files)
+    if project_doc is not None:
+        layers.append(project_doc)
+
     rules_dir = project_rules_dir if project_rules_dir is not None else Path(".agent")
     base = Path.cwd() / rules_dir
 
@@ -232,6 +278,9 @@ def _collect_layers(
             )
         )
 
+    if unattended:
+        layers.append(PromptLayer("one-shot", "[built-in]", None, UNATTENDED_PROMPT, True))
+
     return layers
 
 
@@ -244,6 +293,8 @@ def build_system_prompt(
     tool_guidelines: list[str] | None = None,
     skills_text: str | None = None,
     shell_tools: Sequence[str] | None = None,
+    project_doc_files: Sequence[str] = DEFAULT_PROJECT_DOC_FILES,
+    unattended: bool = False,
 ) -> str:
     """Assemble the system prompt from base + global rules + project rules.
 
@@ -261,8 +312,11 @@ def build_system_prompt(
                             (4 + 5 are skipped when $AAR_NO_GLOBAL_RULES is set)
       6. Extra            — files in $AAR_EXTRA_RULES (os.pathsep-separated; set by
                             an embedding app such as Aar Desktop)
-      7. Project          — <project_rules_dir>/rules.md (project-specific instructions)
-      8. Project drop-ins — <project_rules_dir>/rules.d/*.md (sorted)
+      7. Project guide    — the first of *project_doc_files* in the working directory
+                            (AGENTS.md, else CLAUDE.md; an empty list switches it off)
+      8. Project          — <project_rules_dir>/rules.md (project-specific instructions)
+      9. Project drop-ins — <project_rules_dir>/rules.d/*.md (sorted)
+     10. One-shot         — only with *unattended* (``aar run``): nobody answers questions
     """
     layers = _collect_layers(
         project_rules_dir=project_rules_dir,
@@ -273,6 +327,8 @@ def build_system_prompt(
         tool_guidelines=tool_guidelines,
         skills_text=skills_text,
         shell_tools=shell_tools,
+        project_doc_files=project_doc_files,
+        unattended=unattended,
     )
 
     return "\n---\n".join(layer.text for layer in layers if layer.loaded)
@@ -353,7 +409,12 @@ class ToolConfig(BaseModel):
     # Should be >= bash_default_timeout; 0 disables the outer guard.
     # Individual tools may override it with ``ToolSpec.timeout_s``.
     command_timeout: int = 300
+    # Longest tool result in characters. A longer one keeps its start and its
+    # end, where builds and tests report what failed.
     max_output_chars: int = 50_000
+    # Lower limit for command output (bash, powershell, acp_terminal), which
+    # stays in the context for every later step; 0 = only ``max_output_chars``.
+    max_command_output_chars: int = Field(default=16_000, ge=0)
     # Images returned by tools (e.g. an MCP ``screenshot``) go to vision models.
     # Only the images of the ``keep_recent_images`` most recent tool results
     # that returned any keep their data in the session (context and saved
@@ -593,6 +654,10 @@ class CompactionConfig(BaseModel):
     enabled: bool = False  # opt-in — triggers an extra LLM call per compaction
     reserve_tokens: int = 16_384  # tokens reserved for the next response
     keep_recent_tokens: int = 20_000  # tokens of recent context to preserve verbatim
+    # Ask for the summary inside the running conversation, so a server with a
+    # prompt (KV) cache does not read the history again. Off by default: without
+    # such a cache the full history costs more input than the shortened copy.
+    summarize_in_conversation: bool = False
     # Off by default: truncation rewrites an older tool result every step,
     # which invalidates the provider's prefix/KV cache from that point on
     # (local llama.cpp/Ollama re-prefills tens of thousands of tokens).
@@ -674,6 +739,11 @@ class AgentConfig(BaseModel):
     cost_warning_threshold: float = 0.8  # fraction of cost_limit to trigger warning style
     session_dir: Path = Field(default_factory=lambda: Path(".agent/sessions"))
     project_rules_dir: Path = Field(default_factory=lambda: Path(".agent"))
+    # Project guide put into the system prompt: the first of these files that exists
+    # in the working directory. [] switches it off.
+    project_doc_files: list[str] = Field(default_factory=lambda: list(DEFAULT_PROJECT_DOC_FILES))
+    # Tells the model that nobody answers questions during the run. ``aar run`` sets it.
+    unattended: bool = False
     # The *assembled* prompt. ``Agent`` rebuilds this on every tool-set change
     # (built-ins, extensions, skills), so anything written here by hand is
     # overwritten. Use ``system_prompt_override`` to actually replace it.
@@ -745,6 +815,8 @@ class AgentConfig(BaseModel):
                 sandbox_mode=sb.mode,
                 wsl_distro=sb.wsl.distro,
                 system_prompt_hint=sb.wsl.system_prompt_hint,
+                project_doc_files=self.project_doc_files,
+                unattended=self.unattended,
             )
 
 

@@ -540,6 +540,8 @@ async def test_loop_context_window_event_dropped_messages(mock_provider, tool_re
         timeout=30.0,
         context_window=100,  # tiny: only ~1 message fits
         context_strategy="sliding_window",
+        # Counts toward ctx_tokens; the default one grows with .agent/rules.md of the checkout.
+        system_prompt="You are a test agent.",
     )
 
     collected: list = []

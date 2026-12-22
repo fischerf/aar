@@ -328,6 +328,7 @@
     "bash_default_timeout": 120,
     "command_timeout": 300,
     "max_output_chars": 50000,
+    "max_command_output_chars": 16000,
     "powershell": {
       "executable": "auto",
       "fallback_for_bash": true
@@ -426,6 +427,7 @@
     "enabled": true,
     "reserve_tokens": 32768,
     "keep_recent_tokens": 30000,
+    "summarize_in_conversation": false,
     "truncate_old_results": false,
     "truncate_keep_recent": 4,
     "truncate_max_chars": 300
@@ -480,6 +482,7 @@
   "cost_warning_threshold": 0.8,
   "session_dir": ".agent/sessions",
   "project_rules_dir": ".agent",
+  "project_doc_files": ["AGENTS.md", "CLAUDE.md"],
   "log_level": "WARNING",
   "log_file": null
 }

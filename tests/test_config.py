@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
 
 from agent.core.config import (
     AgentConfig,
@@ -185,6 +186,79 @@ class TestBuildSystemPromptAppRules:
         for value in ("0", "", "no"):
             monkeypatch.setenv("AAR_NO_GLOBAL_RULES", value)
             assert "global coding rule" in build_system_prompt()
+
+
+# ---------------------------------------------------------------------------
+# build_system_prompt — project guide (AGENTS.md / CLAUDE.md)
+# ---------------------------------------------------------------------------
+
+
+class TestBuildSystemPromptProjectDoc:
+    @pytest.fixture(autouse=True)
+    def _dirs(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "fakehome"))
+        monkeypatch.delenv("AAR_EXTRA_RULES", raising=False)
+
+    def _doc_layer(self):
+        from agent.core.config import _collect_layers
+
+        return {layer.label: layer for layer in _collect_layers()}.get("project-doc")
+
+    def test_claude_md_is_loaded_before_project_rules(self, tmp_path):
+        (tmp_path / "CLAUDE.md").write_text("guide text", encoding="utf-8")
+        (tmp_path / ".agent").mkdir()
+        (tmp_path / ".agent" / "rules.md").write_text("project rule", encoding="utf-8")
+
+        prompt = build_system_prompt()
+        assert "Project guide from CLAUDE.md" in prompt
+        assert prompt.index("guide text") < prompt.index("project rule")
+
+    def test_agents_md_wins_and_only_one_is_loaded(self, tmp_path):
+        (tmp_path / "AGENTS.md").write_text("agents text", encoding="utf-8")
+        (tmp_path / "CLAUDE.md").write_text("claude text", encoding="utf-8")
+
+        prompt = build_system_prompt()
+        assert "agents text" in prompt
+        assert "claude text" not in prompt
+
+    def test_empty_file_is_skipped(self, tmp_path):
+        (tmp_path / "AGENTS.md").write_text("  \n", encoding="utf-8")
+        (tmp_path / "CLAUDE.md").write_text("claude text", encoding="utf-8")
+        assert "claude text" in build_system_prompt()
+
+    def test_missing_guide_is_listed_as_not_loaded(self):
+        layer = self._doc_layer()
+        assert layer is not None and not layer.loaded
+        assert "Project guide" not in build_system_prompt()
+
+    def test_long_guide_is_cut_with_a_note(self, tmp_path):
+        from agent.core.config import PROJECT_DOC_MAX_CHARS
+
+        (tmp_path / "CLAUDE.md").write_text(
+            "x" * PROJECT_DOC_MAX_CHARS + "THE END", encoding="utf-8"
+        )
+        text = self._doc_layer().text
+        assert "THE END" not in text
+        assert f"of {PROJECT_DOC_MAX_CHARS + 7} characters; read the file for the rest" in text
+
+    def test_config_switches_it_off_or_names_another_file(self, tmp_path):
+        (tmp_path / "CLAUDE.md").write_text("claude text", encoding="utf-8")
+        (tmp_path / "GUIDE.md").write_text("other guide", encoding="utf-8")
+
+        assert "claude text" in AgentConfig().system_prompt
+        assert "claude text" not in AgentConfig(project_doc_files=[]).system_prompt
+        assert "other guide" in AgentConfig(project_doc_files=["GUIDE.md"]).system_prompt
+
+    def test_agent_uses_the_configured_files(self, tmp_path):
+        from agent.core.agent import Agent
+        from tests.conftest import MockProvider
+
+        (tmp_path / "CLAUDE.md").write_text("claude text", encoding="utf-8")
+        on = Agent(config=AgentConfig(), provider=MockProvider())
+        off = Agent(config=AgentConfig(project_doc_files=[]), provider=MockProvider())
+        assert "claude text" in on.config.system_prompt
+        assert "claude text" not in off.config.system_prompt
 
 
 # ---------------------------------------------------------------------------

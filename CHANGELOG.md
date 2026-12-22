@@ -11,6 +11,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.7] - 2026-12-22
+
+### Added
+- **`AGENTS.md` / `CLAUDE.md` in the system prompt** — aar loads the first of the two that
+  exists in the working directory, before `.agent/rules.md`. Until now the model saw it
+  only when the task mentioned it. `project_doc_files` names other files, `[]` switches it
+  off. See [docs/configuration.md](docs/configuration.md#configurable-system-prompt).
+- **Compaction summary inside the running conversation** —
+  `compaction.summarize_in_conversation: true` asks for the summary as the next message, so
+  the model sees the full tool results instead of shortened ones, and a server with a KV
+  cache does not read the history again. Off by default. See
+  [docs/configuration.md](docs/configuration.md#context-compaction).
+- **`read_file` opens images** — a PNG, JPEG, GIF or WebP file reaches a model with vision as
+  an image; other models get a one-line placeholder. Until now every model got the bytes as
+  garbled text. See [docs/tools.md](docs/tools.md#read_file).
+- **`{a,b}` in glob patterns** — `find_files` and the `include_pattern` of `grep` accept
+  `**/*.{ts,tsx}`. Until now such a pattern found nothing. See
+  [docs/tools.md](docs/tools.md#find_files).
+
+### Changed
+- **Long tool output keeps its end** — only the start survived, so the error at the end of a
+  build or test run was lost. Now the start and the end stay. Command output has its own,
+  lower limit, `tools.max_command_output_chars` (16,000 characters; before: 50,000 as for all
+  tools). See [docs/tools.md](docs/tools.md#configuration).
+- **`aar run` tells the model that nobody will answer** — it makes assumptions and finishes the
+  task instead of ending with a question. `AgentConfig.unattended` does the same in your own
+  code. See [docs/configuration.md](docs/configuration.md#configurable-system-prompt).
+- **Much smaller session files** — the stream chunks of finished responses are no longer saved;
+  their text is in the message itself. A response that was cut off keeps its text. See
+  [docs/development.md](docs/development.md#sessions-and-persistence).
+- **Default rules ask for real evidence** — `config/rules/rules.md` no longer calls a test that
+  exits with 0 "enough evidence". The agent names the check that failed before its change and
+  passes now, never bends a test or reference to make a check pass, and stops when a required
+  tool or reference is missing. `aar init` does not overwrite an existing `~/.aar/rules.md`;
+  compare it with the template. See
+  [docs/configuration.md](docs/configuration.md#configurable-system-prompt).
+
+---
+
 ## [0.5.6] - 2026-12-18
 
 ### Added

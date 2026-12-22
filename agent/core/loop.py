@@ -13,7 +13,11 @@ import asyncio
 import logging
 import time
 
-from agent.core.compaction.compaction import estimate_overhead_tokens, estimate_session_context
+from agent.core.compaction.compaction import (
+    estimate_overhead_tokens,
+    estimate_session_context,
+    request_messages,
+)
 from agent.core.config import AgentConfig
 from agent.core.events import (
     AssistantMessage,
@@ -46,9 +50,7 @@ from agent.core.session import (
     Session,
     compact_to_token_budget,
     prune_tool_result_images,
-    strip_tool_result_images,
     trim_to_token_budget,
-    truncate_old_tool_results,
 )
 from agent.core.state import AgentState
 from agent.extensions.api import BlockResult
@@ -119,9 +121,8 @@ async def run_loop(
 
             session.increment_step()
             include_reasoning = reasoning_for_history(provider)
-            overhead = estimate_overhead_tokens(
-                config.system_prompt, tool_executor.registry.to_provider_schemas()
-            )
+            tool_schemas = tool_executor.registry.to_provider_schemas() or None
+            overhead = estimate_overhead_tokens(config.system_prompt, tool_schemas)
             messages = session.to_messages(include_reasoning=include_reasoning)
             _ctx_window = config.effective_context_window()
             _msgs_before = len(messages)
@@ -138,6 +139,8 @@ async def run_loop(
                             emit=lambda e: emit(session, on_event, e),
                             include_reasoning=include_reasoning,
                             overhead_tokens=overhead,
+                            system_prompt=config.system_prompt,
+                            tool_schemas=tool_schemas,
                         )
                         if result:
                             messages = session.to_messages(include_reasoning=include_reasoning)
@@ -156,18 +159,7 @@ async def run_loop(
             elif _ctx_window > 0 and config.context_strategy == "compact":
                 messages = compact_to_token_budget(messages, _ctx_window)
 
-            # Age old tool results to reduce context growth
-            if config.compaction.truncate_old_results:
-                messages = truncate_old_tool_results(
-                    messages,
-                    keep_recent=config.compaction.truncate_keep_recent,
-                    max_chars=config.compaction.truncate_max_chars,
-                )
-
-            # Tool-result images only go to a model that can see them; the
-            # others get the text placeholder plus a note.
-            if not provider.supports_vision:
-                messages = strip_tool_result_images(messages)
+            messages = request_messages(messages, provider, config.compaction)
 
             # Emit a context-window fill event so the UI can show a live indicator.
             # Fired unconditionally when a context window is configured so the bar
