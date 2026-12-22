@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 
 from agent.core.agent import Agent
-from agent.core.compaction.compaction import compact_session
+from agent.core.compaction.compaction import (
+    compact_session,
+    estimate_overhead_tokens,
+    estimate_session_context,
+)
 from agent.core.config import AgentConfig, CompactionConfig, ProviderConfig, ToolConfig
 from agent.core.events import CompactionEvent, ProviderMeta, ReasoningBlock, ToolCall
 from agent.core.session import Session
@@ -216,3 +220,19 @@ class TestCallers:
         assert call["messages"][:-1] == sent
         assert call["system"] == agent.config.system_prompt
         assert call["tools"] == agent.registry.to_provider_schemas()
+
+    @pytest.mark.asyncio
+    async def test_compact_command_counts_system_prompt_and_tools(self):
+        """Without a provider count the estimate covers the whole request."""
+        provider = ReasoningProvider()
+        provider.enqueue_text(SUMMARY)
+        agent, session = self._agent(provider), _session()
+        messages_only = estimate_session_context(session, include_reasoning=True)
+        overhead = estimate_overhead_tokens(
+            agent.config.system_prompt, agent.registry.to_provider_schemas()
+        )
+        assert overhead > 0
+
+        result = await agent.compact(session)
+
+        assert result is not None and result.tokens_before == messages_only + overhead
