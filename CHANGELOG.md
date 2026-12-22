@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.5.7] - 2026-12-22
+
 ### Added
 - **`AGENTS.md` / `CLAUDE.md` in the system prompt** — aar loads the first of the two that
   exists in the working directory, before `.agent/rules.md`. Until now the model saw it
