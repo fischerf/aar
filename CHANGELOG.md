@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.8] - 2026-12-23
+
+### Added
+- **`aar acp --vision` / `--no-vision`** (or `AAR_VISION=1` / `0`) — a host that knows whether
+  the model sees images says so. Without it `openai` and `generic` guess from the model name,
+  so a local vision model never got the images of tools. See
+  [docs/providers.md](docs/providers.md#images).
+
+### Changed
+- **`paint_draw` returns the picture** — next to the colour map, and the desktop server's
+  instructions ask the model to look at its drawing and improve it. Until now they said the
+  colour map was enough. See [docs/mcp.md](docs/mcp.md#images).
+
+---
+
 ## [0.5.7] - 2026-12-22
 
 ### Added

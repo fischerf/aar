@@ -126,6 +126,7 @@ def _build_config(
     log_level: Optional[str] = None,
     log_file: Optional[str] = None,
     context_window: Optional[int] = None,
+    vision: Optional[bool] = None,
 ) -> AgentConfig:
     """Build an AgentConfig with layered precedence.
 
@@ -162,6 +163,8 @@ def _build_config(
         cfg.provider.base_url = base_url
     if context_window:
         cfg.provider.context_window = context_window
+    if vision is not None:
+        cfg.provider.extra = {**cfg.provider.extra, "supports_vision": vision}
     if max_steps is not None:
         cfg.max_steps = max_steps
 
@@ -1352,6 +1355,13 @@ def acp(
         "--context-window",
         help="Model context size in tokens (Ollama: sent as num_ctx unless the profile sets it)",
     ),
+    vision: Optional[bool] = typer.Option(
+        None,
+        "--vision/--no-vision",
+        envvar="AAR_VISION",
+        help="Whether the model accepts images (default: the profile's supports_vision, "
+        "else a guess from the model name)",
+    ),
 ) -> None:
     """Start an ACP agent (Agent Communication Protocol).
 
@@ -1376,6 +1386,7 @@ def acp(
         log_level=log_level,
         log_file=log_file,
         context_window=context_window,
+        vision=vision,
     )
     if not config_file and not _USER_CONFIG.is_file():
         # Started by Aar Desktop or an editor on a machine without a config.

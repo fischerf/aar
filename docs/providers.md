@@ -286,6 +286,12 @@ Ollama assumes vision unless `"supports_vision": false` is set. Set it for
 text-only models: images that tools return (an MCP `screenshot`) are otherwise
 sent to them too ([MCP images](mcp.md#images)).
 
+<a id="images"></a>
+`openai` and `generic` guess from the model name (`vision`, `4o`, for `openai` also
+`gpt-4*`, `o1*`, `o3*`). A local server's model rarely matches: set
+`"supports_vision": true` in its profile, or start `aar acp --vision` (or
+`AAR_VISION=1`; `--no-vision` / `0` = text only), which wins over the profile.
+
 Audio note: Gemma 4 supports audio at the model level, but Ollama's API does not yet expose audio input (as of v0.20). Audio blocks attached via `@file` will be dropped with a warning. The framework types are ready for when Ollama adds support.
 
 ## Gemini

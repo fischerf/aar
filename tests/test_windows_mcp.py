@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import struct
 import sys
+import types
 import zlib
 from pathlib import Path
 
@@ -707,6 +708,49 @@ async def test_server_screenshot_returns_png(fake_server):
     assert kinds == ["image", "text"]
     assert content[0].mimeType == "image/png"
     assert "Untitled - Notepad" in content[1].text
+
+
+async def test_paint_draw_returns_the_picture(fake_server, monkeypatch):
+    """A vision model must see what it drew; others read the colour map."""
+    from tests import windows_mcp_fake
+
+    server, _ = fake_server
+    drawn, widths = [], []
+
+    class FakePaint:
+        moved = False
+
+        def __init__(self, handle):
+            pass
+
+        def area(self):
+            return (0, 0, 400, 200)
+
+        def draw(self, shape):
+            drawn.append(shape)
+
+        def commit(self):
+            pass
+
+        def canvas_size(self):
+            return "400 x 200px"
+
+    def capture(handle, max_width, crop=None):
+        widths.append(max_width)
+        return 12, 8, b"\x00\x00\xff\xff" * 96
+
+    monkeypatch.setattr(server, "_paint", lambda: types.SimpleNamespace(Paint=FakePaint))
+    monkeypatch.setattr(windows_mcp_fake, "capture", capture, raising=False)
+    monkeypatch.setattr(windows_mcp_fake, "_require_foreground", lambda *a: None, raising=False)
+    content = await server.mcp.call_tool(
+        "paint_draw",
+        {"window": "Notepad", "shapes": [{"shape": "fill", "at": [0.5, 0.5], "color": "red"}]},
+    )
+    assert [c.type for c in content] == ["image", "text"]
+    assert content[0].mimeType == "image/png"
+    assert "Drew 1 shape(s)" in content[1].text and "red 100%" in content[1].text
+    assert len(drawn) == 1 and widths == [1024]
+    assert "Look at the picture" in server.mcp.instructions
 
 
 async def test_server_pointer_tools(fake_server):

@@ -257,7 +257,7 @@ result's text, and keeps images as images:
 ### Images
 
 When the active model supports vision (`supports_vision`, see
-[providers](providers.md)), it gets the image together with the text; otherwise
+[providers](providers.md#images); `aar acp --vision`), it gets the image together with the text; otherwise
 it gets the text placeholder plus `[1 image(s) not shown: the active model does
 not accept images]`. How the image travels depends on the provider:
 
@@ -357,7 +357,7 @@ an absolute path to `tools`:
 | `screenshot` | PNG of a window, one of its elements (`element`, e.g. a canvas) or the screen | no |
 | `color_map` | A picture as a grid of colour names with a legend, for models that cannot see images | no |
 | `launch_app` | Start a program or open a document; returns the new window(s) | **yes** |
-| `paint_draw` | Draw a list of shapes in Paint with its own tools (starts Paint if needed); returns the colour map | **yes** |
+| `paint_draw` | Draw a list of shapes in Paint with its own tools (starts Paint if needed); returns the picture and its colour map | **yes** |
 | `click_element` | Press a button, toggle a checkbox, select an item, open a menu (or a real click) | **yes** |
 | `set_text` | Replace the text of a field or document; `press_enter` submits it (address bar, search box) | **yes** |
 | `send_keys` | Press keys and shortcuts (`{Ctrl}s`, `{Alt}{F4}`, `{Enter}`) | **yes** |
@@ -401,8 +401,9 @@ or names (English, German, Chinese). It picks Paint's tools, shape styles and
 colours (custom colours through Paint's colour dialog) by their language-neutral
 automation ids, so it works in any UI language, keeps strokes away from the
 canvas's resize handles and undoes a stroke that changed the canvas size. It
-answers with a `color_map` of the result, which is enough to check the picture
-without a screenshot:
+answers with the finished picture (PNG, up to 1024 px wide) and its `color_map`, so
+a vision model looks at its own drawing and improves it, and any other model checks
+the colours:
 
 ```json
 [{"shape": "rectangle", "from": [0, 0], "to": [1, 0.6], "color": "orange"},
