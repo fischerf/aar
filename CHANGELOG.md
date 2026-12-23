@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.5.8] - 2026-12-23
+
 ### Added
 - **`aar acp --vision` / `--no-vision`** (or `AAR_VISION=1` / `0`) — a host that knows whether
   the model sees images says so. Without it `openai` and `generic` guess from the model name,

@@ -1,6 +1,6 @@
 id = "aar-agent"
 name = "Aar Agent"
-version = "0.5.7"
+version = "0.5.8"
 schema_version = 1
 authors = ["fischerf"]
 description = "Aar adaptive action & reasoning agent — provider-agnostic AI agent with ACP support"
@@ -30,26 +30,26 @@ icon = "icon/aar.svg"
 AAR_LAUNCHED_BY = "zed"
 
 [agent_servers.aar.targets.darwin-aarch64]
-archive = "https://github.com/fischerf/aar/releases/download/v0.5.7/aar-zed-darwin-aarch64.tar.gz"
-sha256 = "3ddcccec010c6b17fe3354aca1d3353a986e2622dded3bc1c0d726efb6c895be"
+archive = "https://github.com/fischerf/aar/releases/download/v0.5.8/aar-zed-darwin-aarch64.tar.gz"
+sha256 = "4ce51e8ffb7481dad752b37529b9d322a553b857aaba45c833b7d978cdddefa6"
 cmd = "./launch.sh"
 
 [agent_servers.aar.targets.darwin-x86_64]
-archive = "https://github.com/fischerf/aar/releases/download/v0.5.7/aar-zed-darwin-x86_64.tar.gz"
-sha256 = "fcf7e2c7e963e001a96947cbf40f325acaa0e61146dbf4d0af51846a965df079"
+archive = "https://github.com/fischerf/aar/releases/download/v0.5.8/aar-zed-darwin-x86_64.tar.gz"
+sha256 = "3a363baa6751bdcaef13397a0e017ed8e29b5460b0db49207530cb444e9e61a4"
 cmd = "./launch.sh"
 
 [agent_servers.aar.targets.linux-x86_64]
-archive = "https://github.com/fischerf/aar/releases/download/v0.5.7/aar-zed-linux-x86_64.tar.gz"
-sha256 = "fcf7e2c7e963e001a96947cbf40f325acaa0e61146dbf4d0af51846a965df079"
+archive = "https://github.com/fischerf/aar/releases/download/v0.5.8/aar-zed-linux-x86_64.tar.gz"
+sha256 = "3a363baa6751bdcaef13397a0e017ed8e29b5460b0db49207530cb444e9e61a4"
 cmd = "./launch.sh"
 
 [agent_servers.aar.targets.linux-aarch64]
-archive = "https://github.com/fischerf/aar/releases/download/v0.5.7/aar-zed-linux-aarch64.tar.gz"
-sha256 = "fcf7e2c7e963e001a96947cbf40f325acaa0e61146dbf4d0af51846a965df079"
+archive = "https://github.com/fischerf/aar/releases/download/v0.5.8/aar-zed-linux-aarch64.tar.gz"
+sha256 = "3a363baa6751bdcaef13397a0e017ed8e29b5460b0db49207530cb444e9e61a4"
 cmd = "./launch.sh"
 
 [agent_servers.aar.targets.windows-x86_64]
-archive = "https://github.com/fischerf/aar/releases/download/v0.5.7/aar-zed-windows-x86_64.zip"
-sha256 = "1d78afbcfb41b612021acd7ce46cb9522f845b856f762c5f02c3d28ef16338e3"
+archive = "https://github.com/fischerf/aar/releases/download/v0.5.8/aar-zed-windows-x86_64.zip"
+sha256 = "ec4d5fe14e80c7d8a39ed314551da61fb82d2b87ba8b038579d1066545f74cda"
 cmd = "./launch.cmd"
