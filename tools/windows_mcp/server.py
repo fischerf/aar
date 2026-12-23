@@ -37,6 +37,7 @@ try:
         Gate,
         WindowInfo,
         WinMcpError,
+        encode_png,
         load_gate,
         parse_shapes,
     )
@@ -52,6 +53,7 @@ except ImportError:  # executed as a plain script
         Gate,
         WindowInfo,
         WinMcpError,
+        encode_png,
         load_gate,
         parse_shapes,
     )
@@ -75,10 +77,13 @@ mcp = FastMCP(
         "big areas as filled rectangles (sky, then ground or sea below the horizon), then "
         "objects (sun as a circle, house as rectangle + triangle roof, tree as rectangle "
         "trunk + circles), then details (brush strokes, lines). Later shapes cover earlier "
-        "ones. paint_draw answers with a colour map of the picture: that is enough to "
-        "check it (no screenshot needed); draw more shapes to fix what is missing. "
+        "ones. paint_draw answers with the finished picture and a colour map of it. Look "
+        "at the picture before you say it is done: is everything there and recognisable, "
+        "in the right place and proportion, does something stick out or look unfinished? "
+        "Improve what you see with another paint_draw call (shapes on top), at most three "
+        "rounds. If you cannot see images, check with the colour map. "
         "In other drawing programs: get_ui_tree, pass the canvas element to click_at / "
-        "drag, and check the result with color_map or screenshot. "
+        "drag, and look at the result with screenshot (color_map if you cannot see images). "
         "The user's own browser (Edge, Chrome with their logins) may be off limits: a tool "
         "then says so - use your web tools instead and do not look for a way around it. "
         "Where it is allowed: set_text on the address bar ('Adress- und Suchleiste' / "
@@ -351,7 +356,13 @@ def color_map(
     return f"{label}:\n" + describe_colors(width, height, bgra, columns, rows)
 
 
-@mcp.tool(annotations=_change("Draw a picture in Paint", destructive=False))
+# Width of the picture paint_draw returns: enough to judge it, few tokens.
+_PICTURE_WIDTH = 1024
+
+
+@mcp.tool(
+    annotations=_change("Draw a picture in Paint", destructive=False), structured_output=False
+)
 @_quiet
 def paint_draw(
     shapes: Annotated[
@@ -366,10 +377,11 @@ def paint_draw(
     window: Annotated[
         str | None, Field(description="Paint window (handle or title); omit to use or start Paint")
     ] = None,
-) -> str:
+) -> list:
     """Draw a picture in Microsoft Paint with its own tools (starts Paint if needed):
     filled rectangles, ovals, circles, triangles, lines, brush strokes, bucket fills
-    in any colour. Returns a colour map of the picture to check the result."""
+    in any colour. Returns the finished picture and a colour map of it: look at it and
+    improve what does not look right."""
     gate, paint = _gate(), _paint()
     w = _window(window) if window else paint.find_window(gate)
     if w is None:
@@ -400,16 +412,17 @@ def paint_draw(
     painter.commit()
     time.sleep(0.3)
     rect = painter.area()
-    width, height, bgra = uia.capture(w.handle, 240, rect)
+    width, height, bgra = uia.capture(w.handle, _PICTURE_WIDTH, rect)
     size = painter.canvas_size()
-    return (
+    text = (
         f'Drew {done} shape(s) in "{w.title}"'
         + (f" (picture {size})" if size else "")
         + (" - Paint was moved beside a window that covered it" if painter.moved else "")
         + ". What the picture looks like now:\n"
         + describe_colors(width, height, bgra)
-        + "\nIf something is missing or wrong, call paint_draw again with shapes on top."
+        + "\nIf something is missing or looks wrong, call paint_draw again with shapes on top."
     )
+    return [Image(data=encode_png(width, height, bgra), format="png"), text]
 
 
 @mcp.tool(annotations=_read("Take a screenshot"), structured_output=False)
@@ -426,8 +439,8 @@ def screenshot(
         Field(description="Only this element of the window (id or selector, e.g. the canvas)"),
     ] = None,
 ) -> list:
-    """Take a PNG screenshot of a window, one of its elements or the screen (for
-    vision-capable hosts)."""
+    """Take a screenshot of a window, one of its elements (e.g. a drawing) or the
+    screen, to look at it yourself."""
     w = _window(window) if window else None
     if element and w is not None:
         rect, label = uia.element_rect(w.handle, element)
