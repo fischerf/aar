@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from agent.core.events import (
     AssistantMessage,
@@ -37,6 +37,23 @@ class Session(BaseModel):
     total_input_tokens: int = 0
     total_output_tokens: int = 0
     total_cost: float = 0.0
+    # Events a compaction removed and SessionStore has not archived yet.
+    _removed_events: list[Event] = PrivateAttr(default_factory=list)
+
+    @property
+    def removed_events(self) -> list[Event]:
+        """Events removed since the last save; ``SessionStore.save`` archives them."""
+        return self._removed_events
+
+    def remove_events_before(self, index: int) -> list[Event]:
+        """Take the events before *index* out of the session and return them.
+
+        They stay in :attr:`removed_events` until the session is saved, so the
+        full log is not lost.
+        """
+        removed, self.events = self.events[:index], self.events[index:]
+        self._removed_events.extend(removed)
+        return removed
 
     @property
     def total_tokens(self) -> int:
@@ -114,7 +131,8 @@ class Session(BaseModel):
         summary_event = UserMessage(content=summary_content)
         if compaction_id:
             summary_event.data["compaction_id"] = compaction_id
-        self.events = [summary_event] + self.events[cut_event_index:]
+        self.remove_events_before(cut_event_index)
+        self.events.insert(0, summary_event)
 
 
 def events_to_messages(
@@ -453,8 +471,8 @@ def strip_tool_result_images(messages: list[dict[str, Any]]) -> list[dict[str, A
 def prune_tool_result_images(events: list[Event], keep: int) -> int:
     """Drop image data from all but the *keep* most recent image tool results.
 
-    Bounds both the context sent to the model and the size of the saved
-    session JSONL (which is rewritten from ``events`` on every save). The
+    Only used with a ``tools.keep_recent_images`` limit: every drop changes an
+    earlier message, so the provider's prompt cache is lost from there on. The
     pruned result keeps its text placeholder plus a note. Returns the number
     of images dropped.
     """

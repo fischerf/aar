@@ -177,7 +177,7 @@ class ToolResult(Event):
     duration_ms: float = 0.0
     # Images the tool returned (``data:`` URIs). ``output`` always carries a
     # text placeholder for each, so a model without vision still sees one.
-    # Only the ``tools.keep_recent_images`` most recent results keep their data.
+    # They stay until compaction, unless ``tools.keep_recent_images`` sets a limit.
     images: list[ImageURLBlock] = Field(default_factory=list)
 
 

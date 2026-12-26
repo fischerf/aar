@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Full session log** — compaction no longer throws the early steps away: the events it
+  removes are appended to `<session-id>.archive.jsonl` next to the session.
+  `scripts/analyze_tokens.py` reads both files. See
+  [docs/configuration.md](docs/configuration.md#context-compaction).
+
+### Changed
+- **Images stay in the history until compaction** — from the fourth screenshot on, each new one
+  removed the oldest and so broke the prompt cache. `tools.keep_recent_images` is now
+  `null` (no limit) by default; a number limits them as before. See
+  [docs/mcp.md](docs/mcp.md#images).
+
+### Fixed
+- **Request too large** — when the provider rejects the size of the request (HTTP 413) or of
+  the images in it, the loop compacts and tries again, as for a full context window.
+  See [docs/agent_loop.md](docs/agent_loop.md).
+
 ---
 
 ## [0.5.8] - 2026-12-23

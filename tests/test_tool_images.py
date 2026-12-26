@@ -605,6 +605,24 @@ class TestLoopGating:
         tr = next(e for e in session.events if isinstance(e, ToolResult))
         assert tr.images
 
+    async def test_loop_keeps_all_images_by_default(self):
+        provider = _VisionMock(vision=True)
+        for i in range(5):
+            provider.enqueue_tool_call("screenshot", {"n": i}, tool_call_id=f"t{i}")
+        provider.enqueue_text("done")
+        session = Session()
+        session.add_user_message("look")
+        cfg = _config()
+        ex = ToolExecutor(_screenshot_registry(), cfg.tools, SafetyConfig())
+        await run_loop(session, provider, ex, cfg)
+
+        results = [e for e in session.events if isinstance(e, ToolResult)]
+        assert [bool(r.images) for r in results] == [True] * 5
+        # Every request starts with the previous one, so the prompt cache holds.
+        sent = [c["messages"] for c in provider.call_history]
+        for before, after in zip(sent, sent[1:]):
+            assert after[: len(before)] == before
+
     async def test_loop_prunes_old_images(self):
         provider = _VisionMock(vision=True)
         for i in range(3):

@@ -11,6 +11,7 @@ What it shows
 -------------
 For a folder: one summary over all sessions (time span, tokens, cache,
 tool calls, errors, share per session); --per-session adds each full report.
+Events that compactions moved to <id>.archive.jsonl are included.
 
 For a single session:
 - Per-step actual input/output/cache tokens from ProviderMeta events
@@ -42,7 +43,7 @@ import sys
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -89,9 +90,35 @@ def load_jsonl(path: Path) -> tuple[dict, list[dict]]:
     return meta, events
 
 
+ARCHIVE_SUFFIX = ".archive.jsonl"
+
+
+def load_session(path: Path) -> tuple[dict, list[dict]]:
+    """Like :func:`load_jsonl`, with the events that compactions moved to the archive.
+
+    ``<id>.archive.jsonl`` next to ``<id>.jsonl`` comes first. The summaries
+    that replaced those events are left out, so the result is the full log.
+    """
+    meta, events = load_jsonl(path)
+    archive = path.with_name(path.stem + ARCHIVE_SUFFIX)
+    if path.name.endswith(ARCHIVE_SUFFIX) or not archive.is_file():
+        return meta, events
+    events = load_jsonl(archive)[1] + events
+    return meta, [
+        e
+        for e in events
+        if not (e.get("type") == "user_message" and (e.get("data") or {}).get("compaction_id"))
+    ]
+
+
+def session_files(files: Iterable[Path]) -> list[Path]:
+    """*files* without archives, which :func:`load_session` reads itself."""
+    return sorted(f for f in files if not f.name.endswith(ARCHIVE_SUFFIX))
+
+
 def auto_find_jsonl() -> Path | None:
     """Search common locations for the most recently modified session JSONL."""
-    candidates = list(Path(".").rglob(".agent/sessions/*.jsonl"))
+    candidates = session_files(Path(".").rglob(".agent/sessions/*.jsonl"))
     if not candidates:
         return None
     return max(candidates, key=lambda p: p.stat().st_mtime)
@@ -722,7 +749,7 @@ def _fmt_dur(sec: float) -> str:
 
 def summarize_session(path: Path, miss_threshold_s: float) -> dict[str, Any]:
     """Condense one session JSONL into the numbers the folder report needs."""
-    meta, events = load_jsonl(path)
+    meta, events = load_session(path)
     ts = [e["timestamp"] for e in events if "timestamp" in e]
     pm = [e for e in events if e.get("type") == "provider_meta"]
     step_data = [
@@ -939,13 +966,13 @@ def main() -> None:
 
     if args.jsonl and Path(args.jsonl).is_dir():
         folder = Path(args.jsonl)
-        files = sorted(folder.glob("*.jsonl"))
+        files = session_files(folder.glob("*.jsonl"))
         if not files:
             print(f"No *.jsonl files in {folder}", file=sys.stderr)
             sys.exit(1)
         if args.per_session:
             for f in files:
-                meta, events = load_jsonl(f)
+                meta, events = load_session(f)
                 print_report(meta, split_into_steps(events), miss_threshold_s=args.miss_threshold)
         print_folder_report(folder, files, args.miss_threshold)
         return
@@ -959,7 +986,7 @@ def main() -> None:
             sys.exit(1)
         print(f"Auto-selected: {path}")
 
-    meta, events = load_jsonl(path)
+    meta, events = load_session(path)
     steps = split_into_steps(events)
 
     exact: dict[str, int] | None = None

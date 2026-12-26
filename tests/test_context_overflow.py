@@ -295,6 +295,11 @@ class TestOverflowErrors:
             "prompt is too long: 210000 tokens > 200000 maximum",
             "the request exceeds the available context size, try increasing it",
             "The input token count (1200000) exceeds the maximum number of tokens allowed",
+            "Error code: 413 - {'error': {'type': 'request_too_large', 'message': "
+            "'Request exceeds the maximum size'}}",
+            "413 Request Entity Too Large",
+            "At least one of the image dimensions exceed max allowed size for many-image "
+            "requests: 2000 pixels",
         ],
     )
     def test_recognised(self, message):

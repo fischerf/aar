@@ -275,12 +275,14 @@ Limits, in the `tools` config section:
   (3.6 MB)]`. Aar does not re-encode images, so ask the tool for a smaller one
   (the Windows `screenshot` tool takes `max_width`). Only PNG, JPEG, GIF and
   WebP are passed on; others become a note too.
-- `keep_recent_images` (default 3) — only the images of the most recent 3
-  tool results that returned any keep their data, in the context *and* in the
-  saved session JSONL. Older ones shrink to
-  their placeholder plus `[1 image(s) dropped from history; call the tool
-  again to see it]`, so long desktop sessions don't grow without bound.
-  `0` never sends a tool image to the model.
+- `keep_recent_images` (default `null`) — images stay in the context and in the
+  saved session until a [compaction](configuration.md#context-compaction)
+  summarizes that part; one costs about 1,000 tokens. With a number, only the
+  images of that many most recent tool results that returned any keep their
+  data. Older ones shrink to their placeholder plus `[1 image(s) dropped from
+  history; call the tool again to see it]`. Each drop changes the history, so
+  the provider's prompt cache is lost from that point on. `0` never sends a
+  tool image to the model.
 
 Over ACP the image is also shown on the tool-call card (an ACP `image` content
 block).

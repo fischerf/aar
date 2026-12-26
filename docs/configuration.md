@@ -32,7 +32,7 @@ config = AgentConfig(
         command_timeout=300,                       # hard outer per-tool execution limit in seconds; 0 = no limit
         max_output_chars=50_000,                   # longer tool results keep their start and end
         max_command_output_chars=16_000,           # lower limit for bash / powershell / acp_terminal output; 0 = only max_output_chars
-        keep_recent_images=3,                      # tool-result images (e.g. MCP screenshots) kept with data; 0 = none sent (docs/mcp.md#images)
+        keep_recent_images=None,                   # tool-result images (e.g. MCP screenshots): None = keep until compaction, N = only the N most recent, 0 = none sent (docs/mcp.md#images)
         max_image_bytes=3_750_000,                 # bigger tool images are dropped with a note
         powershell=PowerShellToolConfig(           # the native Windows shell tool (see docs/tools.md#powershell)
             executable="auto",                     # "auto" = pwsh if on PATH, else powershell.exe (Windows only); or a name / path
@@ -556,6 +556,11 @@ request of that turn then stays verbatim below the summary
 (`## Current user request (verbatim)`), and in the next compaction too. If the
 context is over the threshold although the recent messages fit in
 `keep_recent_tokens`, everything but the latest step is compacted.
+
+**The full log stays on disk.** The events a compaction removes are appended to
+`<session-id>.archive.jsonl` in `session_dir` at the next save; `<session-id>.jsonl`
+is always the current session. aar never sends the archive to the model.
+`python scripts/analyze_tokens.py <session-id>.jsonl` reads both.
 
 **The summary request fits the window.** Long tool arguments are shortened like
 tool results, and when the conversation is still too long for

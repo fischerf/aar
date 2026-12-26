@@ -345,7 +345,7 @@ In `config.json`:
     "command_timeout": 300,
     "max_output_chars": 50000,
     "max_command_output_chars": 16000,
-    "keep_recent_images": 3,
+    "keep_recent_images": null,
     "max_image_bytes": 3750000,
     "powershell": {
       "executable": "auto",

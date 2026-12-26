@@ -88,7 +88,11 @@ def _events_to_save(events: Iterable[Event]) -> Iterator[Event]:
 
 
 class SessionStore:
-    """Persists sessions as JSONL files."""
+    """Persists sessions as JSONL files.
+
+    ``<id>.jsonl`` is the current session. Events that a compaction removed
+    are appended to ``<id>.archive.jsonl``; both together are the full log.
+    """
 
     def __init__(self, base_dir: Path | str = ".agent/sessions") -> None:
         self.base_dir = Path(base_dir)
@@ -98,10 +102,45 @@ class SessionStore:
         validate_session_id(session_id)
         return self.base_dir / f"{session_id}.jsonl"
 
+    def archive_path(self, session_id: str) -> Path:
+        """File with the events compactions removed (exists after the first one).
+
+        Session ids have no dots, so it never collides with a session.
+        """
+        validate_session_id(session_id)
+        return self.base_dir / f"{session_id}.archive.jsonl"
+
+    def _archive_removed(self, session: Session) -> None:
+        """Append ``session.removed_events`` to the archive (caller holds the lock).
+
+        A failure is logged and the events stay pending for the next save: it
+        must not keep the session itself from being saved.
+        """
+        if not session.removed_events:
+            return
+        path = self.archive_path(session.session_id)
+        lines = [event.model_dump_json() for event in _events_to_save(session.removed_events)]
+        try:
+            if not path.exists():
+                header = {
+                    "_meta": True,
+                    "schema_version": SCHEMA_VERSION,
+                    "session_id": session.session_id,
+                    "archive": True,
+                }
+                lines.insert(0, json.dumps(header))
+            with open(path, "a", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError:
+            logger.warning("Could not archive removed events to %s", path, exc_info=True)
+            return
+        session.removed_events.clear()
+
     def save(self, session: Session) -> Path:
         """Save a session to a JSONL file. Each line is one event.
 
         Stream chunks of finished responses are left out (:func:`_events_to_save`).
+        Events that a compaction removed since the last save go to the archive.
 
         Writes to a sibling ``.jsonl.tmp`` file and atomically ``os.replace``
         it into place so a crash mid-write can never leave the canonical
@@ -126,6 +165,7 @@ class SessionStore:
         }
 
         with _get_session_lock(session.session_id):
+            self._archive_removed(session)
             with open(tmp_path, "w", encoding="utf-8") as f:
                 f.write(json.dumps(header) + "\n")
                 for event in _events_to_save(session.events):
@@ -240,7 +280,7 @@ class SessionStore:
 
         Compaction keeps the session file from growing without bound in long-running
         or resumed conversations. The compacted session is saved back to disk and
-        returned. Callers are responsible for re-injecting any system context that
+        returned; the removed events go to the archive. Callers are responsible for re-injecting any system context that
         may have been pruned (e.g. via the system_prompt in AgentConfig).
 
         If *on_prune* is provided, it is called with the list of pruned events and
@@ -250,21 +290,22 @@ class SessionStore:
         """
         session = self.load(session_id)
         if len(session.events) > max_events:
-            pruned = session.events[:-max_events]
+            pruned = session.remove_events_before(len(session.events) - max_events)
             if on_prune is not None:
                 on_prune(pruned, session.metadata)
-            session.events = session.events[-max_events:]
             logger.info("Compacted session %s to %d events", session_id, len(session.events))
         self.save(session)
         return session
 
     def list_sessions(self) -> list[str]:
-        """List all stored session IDs."""
-        return [p.stem for p in sorted(self.base_dir.glob("*.jsonl"))]
+        """List all stored session IDs (archives are not sessions)."""
+        stems = (p.stem for p in sorted(self.base_dir.glob("*.jsonl")))
+        return [stem for stem in stems if _SESSION_ID_RE.match(stem)]
 
     def delete(self, session_id: str) -> bool:
-        """Delete a session file."""
+        """Delete a session file and its archive."""
         path = self._session_path(session_id)
+        self.archive_path(session_id).unlink(missing_ok=True)
         if path.exists():
             path.unlink()
             return True

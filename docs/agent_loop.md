@@ -82,7 +82,9 @@ With `compaction.enabled`, two situations make the loop compact the session
   `maximum context length`, `prompt is too long`, `exceeds the available context
   size` or `Prompt length exceeds engine max_ctx` become `ContextOverflow`
   (`agent/providers/errors.py`); `provider_request(overflow_signal=True)` raises
-  `ContextOverflowFailed` instead of emitting an error.
+  `ContextOverflowFailed` instead of emitting an error. A request that is too large
+  (HTTP 413) or breaks Anthropic's image size limit for many-image requests counts
+  too: many screenshots in the history reach these limits before the window is full.
 - A response stopped at the window: input plus output reach the
   `context_window` (within 1/64 of it) and the response has tool calls, no
   text, or `stop_reason="max_tokens"`. Some servers end generation there

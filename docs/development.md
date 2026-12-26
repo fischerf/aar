@@ -359,6 +359,7 @@ session = await agent.run("Now add error handling", session=session)
 print(store.list_sessions())
 
 # Compact a long session to its most recent 200 events
+# (the others are appended to <session-id>.archive.jsonl)
 store.compact("a3f1b2c4d5e6f7a8", max_events=200)
 ```
 

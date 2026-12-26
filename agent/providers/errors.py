@@ -79,7 +79,10 @@ class ContextOverflow(InvalidRequest):
 # ("maximum context length is"), Anthropic ("prompt is too long"), llama.cpp
 # ("exceeds the available context size"), Gemini ("input token count ...
 # exceeds the maximum number of tokens"), LM Studio ("context overflow"),
-# custom engines ("Prompt length exceeds engine max_ctx").
+# custom engines ("Prompt length exceeds engine max_ctx"). The last four are
+# limits that many images in the history reach before the window is full: the
+# request size (HTTP 413) and Anthropic's image size for many-image requests.
+# Compaction helps against both.
 _CONTEXT_OVERFLOW_FRAGMENTS: tuple[str, ...] = (
     "maximum context length",
     "context_length_exceeded",
@@ -97,6 +100,10 @@ _CONTEXT_OVERFLOW_FRAGMENTS: tuple[str, ...] = (
     "exceeds the maximum number of tokens",
     "max_ctx",
     "n_ctx",
+    "request_too_large",
+    "request entity too large",
+    "payload too large",
+    "many-image requests",
 )
 
 

@@ -388,6 +388,7 @@ Events are Pydantic models — fully serializable and type-safe. Subscribe with 
 - Session metadata (ID, state, step count) in the first line
 - Resumable: load a session, pass it to `agent.run()`, continue where you left off
 - Compactable: `store.compact(session_id, max_events=200)` trims old events
+- Complete: events removed by a compaction go to `<session-id>.archive.jsonl`
 
 Each session carries:
 - `session_id` — stable identifier

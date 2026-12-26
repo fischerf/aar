@@ -416,10 +416,11 @@ class ToolConfig(BaseModel):
     # stays in the context for every later step; 0 = only ``max_output_chars``.
     max_command_output_chars: int = Field(default=16_000, ge=0)
     # Images returned by tools (e.g. an MCP ``screenshot``) go to vision models.
-    # Only the images of the ``keep_recent_images`` most recent tool results
-    # that returned any keep their data in the session (context and saved
-    # JSONL); older ones shrink to their text placeholder. 0 sends none.
-    keep_recent_images: int = 3
+    # ``None`` keeps them until a compaction replaces that part of the session.
+    # A number keeps only the images of that many most recent tool results that
+    # returned any; older ones shrink to their text placeholder, which changes
+    # the history and so breaks the provider's prompt cache. 0 sends none.
+    keep_recent_images: int | None = None
     # Largest tool image (decoded bytes) passed on; bigger ones are dropped with
     # a note. The default keeps the base64 payload under Anthropic's 5 MB limit.
     max_image_bytes: int = 3_750_000

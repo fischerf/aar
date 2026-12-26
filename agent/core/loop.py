@@ -458,8 +458,9 @@ async def run_loop(
 
                 for tr in results:
                     emit(session, on_event, tr)
-                if any(tr.images for tr in results):
-                    prune_tool_result_images(session.events, config.tools.keep_recent_images)
+                keep_images = config.tools.keep_recent_images
+                if keep_images is not None and any(tr.images for tr in results):
+                    prune_tool_result_images(session.events, keep_images)
 
                 # --- Guardrail: bash→acp_terminal pivot hint ---
                 hint = guardrails.observe_tool_results(
